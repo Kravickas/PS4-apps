@@ -858,6 +858,74 @@ for the PR 5781 build, which ended at SY1 at every SDK in round 131, so that it 
 whole test with `dmem_full` set. compare_runs.py leaves out the COUNT check for such a file,
 lists the probes that did not run in one line, and marks the lines after a RESUMED line.
 
+## Round 134 results on the PS4 (short run, FW 12.02, 12 SDKs)
+
+- FR34 (every SDK): L made under M's name next to M, which R belongs with, does not merge with M
+  when it is made. Renamed together: no merge up to 5.50, M-R merge at 12.00.
+- FR35 (every SDK): after A-B is renamed and A, B do not merge, B does not merge with C (after
+  the range, already under that name) up to 5.50; at 12.00 it does.
+  Both are what the rule of round 131 and shadPS4 batch 6 give.
+- PX4 at 5.50 as at 12.00. PX6, PX7 at 5.50: "(NoName)eboot_0x05508001.bin", at 12.00
+  "(NoName)eboot.bin": "(NoName)" and the whole file name of the executable.
+  CORRECTION of the round 131 notes: "the first 12 characters of the file name" was wrong. The K4
+  and K6 layout lines it was read from are cut to 20 characters by the test itself (vq_walk), which
+  also made "SceVideoOutServiceThread" look like "SceVideoOutServiceTh". shadPS4 batch 6 had the
+  cut; batch 7 does not.
+- The PS4's files of this run are in analysis/ps4_new_r134 (the reference for FR34, FR35 and
+  PX4, PX6, PX7).
+
+## Round 134 on the PR 5781 build (head cc42970a, full run, SDK 1.00 and 12.00)
+
+11 stops per SDK, each resumed: SY1 and NM2 (null name logged), P46 (ASSERT(count == 0) in
+Bitmap::Allocate: the test had released pool memory, which the PR really frees, and later
+expansions gave the pool the same blocks twice), T13, J1, XC4, U12 (DirectMemoryQuery result
+written to a null, unmapped or read-only buffer), MF2, MFT1, MF16 (file mappings), PB9 and PB3
+(pool batch move, unimplemented). 661 and 700 of about 940 lines the same as the PS4.
+Not judged: the second-mapping lines (FW3, SF7, DT2, CV0: sceKernelEnableDmemAliasing from B11 is
+lost when the process starts again) and pool counter totals after the first stop.
+
+## Round 134 on the fork with batches 5-7 (full run, 12 SDKs and a 10.00 package)
+
+No stop at any SDK, COUNT 1002 everywhere.
+- NEW part and the cases after DONE against analysis/ps4_new_r134: the same at all 12 SDKs
+  (FR34, FR35; PX4, PX6, PX7 at 5.50 and 12.00, with the PS4's names).
+- LEGACY part against analysis/ps4_ref: 981-984 of 998 lines the same. The rest, at every SDK:
+  N3, N6, SH1 (and MP2 below 3.00): host address limits; K2, HB2, HB4 (and Y2 below 5.00): layout;
+  CF1, VQ14 (and CL1 below 5.00): libkernel is not a module in shadPS4; DF1-DF4: /dev/dmem1 and
+  /dev/gc; PX1, PX3: site=P as on the PS4, the "rel" number is a code offset of the test build
+  (the reference is the round 131 build; both moved by 0x6E0).
+  So batch 5 (mapping count, VirtualQuery's 0x48 bytes, void names), batch 6 (merge rule, rename
+  walk, POSIX mmap name) and batch 7 (the "(NoName)" name) are checked on shadPS4.
+- SDK 10.00 package (shadPS4 only, no PS4 run yet): differs from the 12.00 run in FR15, FR16, FR21,
+  FR24, FR28, FR32, FR34, FR35 only: the fork takes every SDK below 12.00 as 5.50 in the rename
+  walk. A PS4 run of this package says whether that is right (PR 5781's code switches at 7.00).
+
+PR 5781 was merged upstream on 2026-11-28 as 15b53eb8. Against the head measured above (cc42970a)
+the merged commit changes locking and drops the PRT area code; the gaps listed above are in it.
+
+## SDK 10.00 on the PS4 (round 134, full run) and round 135
+
+The PS4 at SDK 10.00: FR15, FR16, FR21, FR24, FR28, FR32, FR34, FR35 as at 12.00; every other
+result line and the cases after DONE as at 12.00 too (PX1, PX3 differ from analysis/ps4_ref only in
+"rel", the code offset of the build). So the rename walk changes above 5.50 and at or below 10.00;
+shadPS4 batch 6 had it at 12.00, which is wrong at 10.00.
+Round 135 adds SDK 6.00, 6.50, 7.00, 7.50, 8.00, 8.50, 9.00, 9.50 to the chain (19 versions).
+
+What differs between the PS4's 5.50 and 10.00 results (analysis/ps4_ref), all of it:
+- the rename walk: FR15, FR16, FR21, FR24, FR28, FR32 (and FR34, FR35): version not measured;
+- sceKernelQueryMemoryProtection on pool memory: PG4 (range), PC1, PG1, MPR1, EX5, PB2, PB3,
+  CV40-CV45, CV70-CV88, CV90-CV94 and the SB lines (protection). With the protection fields
+  taken out those lines are the same. 10.00 by the first sweep (analysis/VERIFY.md);
+- not rules: DF4 (count of mappings), PX1, PX3 ("rel", the build's code offset).
+The short run of round 135 has a SWEEP part for these: FR15, FR16, FR21, FR24, FR28, FR32, PG4,
+PC1, the same code, IDs and lines as in the LEGACY part (the probes became functions; the LEGACY
+part calls them where it did). PG4 runs before PC1 there: it gives the pool its blocks.
+Check when the results are in: the SWEEP lines at 5.50 and below must equal analysis/ps4_ref
+(compare_runs.py --ref does it); if they do not, running alone changed the probe.
+The probes added after the first sweep of 1.00-9.50 have not run at 6.00-9.50 apart from these:
+a full run shows them all.
+
+## Null-pointer cases
 
 From round 117 every case that passes a null pointer the function writes through (or reads) runs after
 DONE, at the last SDK of the chain, one at a time (dmem_null.state keeps the next one, saved before the

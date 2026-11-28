@@ -37,6 +37,9 @@ SHORT AND FULL RUNS (from round 133)
     == S       the checks every run starts with
     == NEW     the probes whose PS4 result is not known yet: every run
     == LEGACY n  every other section, unchanged since round n: only in a full run
+    == SWEEP   round 135, only in a short run: the LEGACY probes whose PS4 result differs between
+               SDK 5.50 and 10.00 (FR15, FR16, FR21, FR24, FR28, FR32; PG4, PC1), with their own
+               IDs and lines, so that a short run over the chain names the SDK each changes at
     MODE short | full  which of the two the run was
   A run is full when a file named dmem_full lies next to the results (/data or /temp0), or when
   the build asks for it (DMEM_FULL_DEFAULT in the source: set for a build whose legacy part the
@@ -52,6 +55,9 @@ SHORT AND FULL RUNS (from round 133)
         the NEW part (the full run's LEGACY part is left out)
     analysis/compare_runs.py --ref analysis/ps4_ref <shadPS4 folder>
         the LEGACY part against the PS4's results of round n, kept in analysis/ps4_ref
+        (a short run's SWEEP part against the same probes there)
+    analysis/sdk_sweep.py <results files>
+        every line that changes from one SDK version to the next
 
 GOING ON AFTER A SECTION ENDS THE APP (from round 134)
   When a call ends the whole app (an emulator build that stops on something the PS4 survives),
@@ -278,6 +284,9 @@ SDK VERSION (CHAIN)
   CI builds the main package and one per version.
   The main package also runs SDK 5.01, 5.03, 5.05 and 5.50: fpPS4 has merging stop comparing the
   caller from 5.50 (FW7-FW9), not measured yet.
+  From round 135 it also runs SDK 6.00, 6.50, 7.00, 7.50, 8.00, 8.50, 9.00 and 9.50: the rename walk
+  of sceKernelSetVirtualRangeName changes somewhere above 5.50 and at or below 10.00. A short run
+  shows it (FR34, FR35 and the SWEEP part); a full run shows everything else there too.
   One launch runs them all: each run prints its SDK version below the title, writes
   dmem_results_<SDK version>.txt (in /data, or /temp0) and, at DONE, hands over to the next with
   sceSystemServiceLoadExec. The next is the first version in the list whose results have no DONE

@@ -6062,6 +6062,25 @@ static void run_mf25() {
 }
 
 // ---- coverage batch 6 (analysis/COVERAGE.md): MemoryManager edges -------------------------------
+// PC1 (a function of its own from round 135: run_cov6 and the short run's run_sweep call it)
+static void pc1_probe() {
+    // PC1: pool commit with write-only protection (2): prot read back
+    Line l = head("PC1", "pool commit prot 2: code, qprot");
+    void* rv = 0;
+    if (sceKernelMemoryPoolReserve(0, 0x200000, 0, 0, &rv) != 0) {
+        l.s("SKIP").end();
+    } else {
+        const int32_t r = sceKernelMemoryPoolCommit(rv, 0x10000, 0, 0x2, 0);
+        l.c(code(r));
+        void *s0 = 0, *e0 = 0;
+        int p = -1;
+        if (r == 0 && sceKernelQueryMemoryProtection(rv, &s0, &e0, &p) == 0)
+            l.c(':').hex((uint32_t)p);
+        l.end();
+        HF(sceKernelMunmap(rv, 0x200000));
+    }
+}
+
 static void run_cov6() {
     say("== coverage batch 6: direct map past dmem, bad addresses, queries, file mmap access");
     void* hole = 0;
@@ -6126,21 +6145,7 @@ static void run_cov6() {
         release_all(pa, 1);
     }
     {
-        // PC1: pool commit with write-only protection (2): prot read back
-        Line l = head("PC1", "pool commit prot 2: code, qprot");
-        void* rv = 0;
-        if (sceKernelMemoryPoolReserve(0, 0x200000, 0, 0, &rv) != 0) {
-            l.s("SKIP").end();
-        } else {
-            const int32_t r = sceKernelMemoryPoolCommit(rv, 0x10000, 0, 0x2, 0);
-            l.c(code(r));
-            void *s0 = 0, *e0 = 0;
-            int p = -1;
-            if (r == 0 && sceKernelQueryMemoryProtection(rv, &s0, &e0, &p) == 0)
-                l.c(':').hex((uint32_t)p);
-            l.end();
-            HF(sceKernelMunmap(rv, 0x200000));
-        }
+        pc1_probe();
     }
     {
         // MFT1: the bytes kept past the end of a file (MF24), after the file was closed and opened
@@ -10141,6 +10146,116 @@ static int fw_use_budget(void** maps, uint64_t* lens, int cap) {
     return n;
 }
 
+// FR13-FR18: one of the six orders (see run_fw_tl_tf). A function of its own from round 135: the
+// short run calls it for the orders whose result changes above SDK 5.50 (run_sweep).
+static void fr3_probe(int t) {
+    static const char* const ids3[6] = {"FR13", "FR14", "FR15", "FR16", "FR17", "FR18"};
+    static const char* const names3[6] = {"noacc 3 sites, order L M R", "noacc 3 sites, order R M L",
+                                          "noacc 3 sites, order M R L", "noacc 3 sites, order M L R",
+                                          "noacc 3 sites, order L R M", "noacc 3 sites, order R L M"};
+    // page index (0 L, 1 M, 2 R) in creation order
+    static const int order3[6][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0},
+                                     {1, 0, 2}, {0, 2, 1}, {2, 0, 1}};
+    static int32_t (*const site3[3])(void*, int32_t, int32_t) = {fr_a, fr_b, fr_c};
+    Line l = head(ids3[t], names3[t]);
+    void* a = 0;
+    if (sceKernelReserveVirtualRange(&a, 3 * PG, 0, 0) != 0) {
+        l.s("SKIP").end();
+        return;
+    }
+    uint8_t* b = (uint8_t*)a;
+    // page i is always made from site i (L from fr_a, M from fr_b, R from fr_c)
+    for (int k = 0; k < 3; k++) {
+        const int pg = order3[t][k];
+        l.c(ncode(site3[pg](b + pg * PG, 0x0, 0x1012)));
+    }
+    auto names3p = [&]() {
+        l.s(" n=");
+        for (int k = 0; k < 3; k++)
+            fr_name(l, b + k * PG);
+    };
+    l.c(' ');
+    co_scan(l, (uint64_t)b, 3 * PG);
+    names3p();
+    l.s(" | ").c(ncode(sceKernelSetVirtualRangeName(b, 3 * PG, "Mapping"))).c(' ');
+    co_scan(l, (uint64_t)b, 3 * PG);
+    names3p();
+    HF(sceKernelMunmap(b, 3 * PG));
+    l.end();
+}
+
+// FR21-FR33: the cases and the probe (see run_fw_tl_tf for what each line separates). At file
+// scope from round 135: the short run calls the probe for single cases (run_sweep).
+struct FrCase {
+    const char* id;
+    const char* name;
+    int32_t prot, flags;
+    int margin; // reserved pages kept on each side of the pages
+    int n;
+    int order[4];
+    int nren;
+    int ren[3][2]; // first page, pages
+};
+static const FrCase g_fr2[13] = {
+    {"FR21", "noacc 4 sites, order B C D A, rename all", 0x0, 0x1012, 0, 4, {1, 2, 3, 0}, 1,
+     {{0, 4}}},
+    {"FR22", "noacc 4 sites, order B C D A, rename B-D", 0x0, 0x1012, 0, 4, {1, 2, 3, 0}, 1,
+     {{1, 3}}},
+    {"FR23", "noacc 3 sites, order B C D (A not mapped), rename B-D", 0x0, 0x1012, 0, 4,
+     {1, 2, 3, -1}, 1, {{1, 3}}},
+    {"FR24", "noacc 4 sites, order A C B D, rename all", 0x0, 0x1012, 0, 4, {0, 2, 1, 3}, 1,
+     {{0, 4}}},
+    {"FR25", "noacc order M R L, rename R, then M, then L", 0x0, 0x1012, 0, 3,
+     {1, 2, 0, -1}, 3, {{2, 1}, {1, 1}, {0, 1}}},
+    {"FR26", "noacc order M R L, rename L, then M, then R", 0x0, 0x1012, 0, 3,
+     {1, 2, 0, -1}, 3, {{0, 1}, {1, 1}, {2, 1}}},
+    {"FR27", "noacc order M R L, rename M-R, then L", 0x0, 0x1012, 0, 3, {1, 2, 0, -1}, 2,
+     {{1, 2}, {0, 1}}},
+    {"FR28", "noacc order M R L, a reserved page on each side, rename all", 0x0, 0x1012, 1,
+     3, {1, 2, 0, -1}, 1, {{0, 3}}},
+    {"FR29", "noacc order R L, a reserved page on each side, rename both", 0x0, 0x1012, 1, 2,
+     {1, 0, -1, -1}, 1, {{0, 2}}},
+    {"FR30", "void+shared 2 sites, left first, rename both", 0x0, 0x111, 0, 2,
+     {0, 1, -1, -1}, 1, {{0, 2}}},
+    {"FR31", "void+shared 2 sites, right first, rename both", 0x0, 0x111, 0, 2,
+     {1, 0, -1, -1}, 1, {{0, 2}}},
+    {"FR32", "void 3 sites, order M R L, rename all", 0x0, 0x110, 0, 3, {1, 2, 0, -1}, 1,
+     {{0, 3}}},
+    {"FR33", "void 3 sites, order R M L, rename all", 0x0, 0x110, 0, 3, {2, 1, 0, -1}, 1,
+     {{0, 3}}},
+};
+static void fr_case_probe(const FrCase& fc) {
+    static int32_t (*const site4[4])(void*, int32_t, int32_t) = {fr_a, fr_b, fr_c, fr_d};
+    Line l = head(fc.id, fc.name);
+    const int total = fc.n + 2 * fc.margin;
+    void* a = 0;
+    if (sceKernelReserveVirtualRange(&a, (size_t)total * PG, 0, 0) != 0) {
+        l.s("SKIP").end();
+        return;
+    }
+    uint8_t* b = (uint8_t*)a + (size_t)fc.margin * PG;
+    for (int k = 0; k < 4 && fc.order[k] >= 0; k++) {
+        const int pg = fc.order[k];
+        l.c(ncode(site4[pg](b + (size_t)pg * PG, fc.prot, fc.flags)));
+    }
+    auto state = [&]() {
+        l.c(' ');
+        co_scan(l, (uint64_t)b, (uint64_t)fc.n * PG);
+        l.s(" n=");
+        for (int k = 0; k < fc.n; k++)
+            fr_name(l, b + (size_t)k * PG);
+    };
+    state();
+    for (int k = 0; k < fc.nren; k++) {
+        l.s(" | ").c(ncode(sceKernelSetVirtualRangeName(b + (size_t)fc.ren[k][0] * PG,
+                                                        (size_t)fc.ren[k][1] * PG,
+                                                        "Mapping")));
+        state();
+    }
+    HF(sceKernelMunmap(a, (size_t)total * PG));
+    l.end();
+}
+
 static void run_fw_tl_tf() {
     say("== FW/TL/TF memory_test per-SDK findings at our SDK version, TLOU2 pattern, file mappings");
     {
@@ -10462,41 +10577,8 @@ static void run_fw_tl_tf() {
         // every order 0-C. FR19, FR20: no-access pages renamed one at a time, right then left, and
         // left then right (two pages, made left first | made right first).
         // Each line: creation codes, areas, names | rename code, areas, names.
-        static const char* const ids3[6] = {"FR13", "FR14", "FR15", "FR16", "FR17", "FR18"};
-        static const char* const names3[6] = {"noacc 3 sites, order L M R", "noacc 3 sites, order R M L",
-                                              "noacc 3 sites, order M R L", "noacc 3 sites, order M L R",
-                                              "noacc 3 sites, order L R M", "noacc 3 sites, order R L M"};
-        // page index (0 L, 1 M, 2 R) in creation order
-        static const int order3[6][3] = {{0, 1, 2}, {2, 1, 0}, {1, 2, 0},
-                                         {1, 0, 2}, {0, 2, 1}, {2, 0, 1}};
-        static int32_t (*const site3[3])(void*, int32_t, int32_t) = {fr_a, fr_b, fr_c};
-        for (int t = 0; t < 6; t++) {
-            Line l = head(ids3[t], names3[t]);
-            void* a = 0;
-            if (sceKernelReserveVirtualRange(&a, 3 * PG, 0, 0) != 0) {
-                l.s("SKIP").end();
-                continue;
-            }
-            uint8_t* b = (uint8_t*)a;
-            // page i is always made from site i (L from fr_a, M from fr_b, R from fr_c)
-            for (int k = 0; k < 3; k++) {
-                const int pg = order3[t][k];
-                l.c(ncode(site3[pg](b + pg * PG, 0x0, 0x1012)));
-            }
-            auto names3p = [&]() {
-                l.s(" n=");
-                for (int k = 0; k < 3; k++)
-                    fr_name(l, b + k * PG);
-            };
-            l.c(' ');
-            co_scan(l, (uint64_t)b, 3 * PG);
-            names3p();
-            l.s(" | ").c(ncode(sceKernelSetVirtualRangeName(b, 3 * PG, "Mapping"))).c(' ');
-            co_scan(l, (uint64_t)b, 3 * PG);
-            names3p();
-            HF(sceKernelMunmap(b, 3 * PG));
-            l.end();
-        }
+        for (int t = 0; t < 6; t++)
+            fr3_probe(t);
         for (int t = 0; t < 2; t++) {
             Line l = head(t == 0 ? "FR19" : "FR20",
                           t == 0 ? "noacc 2 sites, left first: rename R, L | rename L, R"
@@ -10563,75 +10645,8 @@ static void run_fw_tl_tf() {
         //        reservations
         // Each line: creation codes, areas, names | per rename: code, areas, names.
         // Page i is made from call site i (a, b, c, d); -1 in the order: no further page.
-        struct FrCase {
-            const char* id;
-            const char* name;
-            int32_t prot, flags;
-            int margin; // reserved pages kept on each side of the pages
-            int n;
-            int order[4];
-            int nren;
-            int ren[3][2]; // first page, pages
-        };
-        static const FrCase fr2[13] = {
-            {"FR21", "noacc 4 sites, order B C D A, rename all", 0x0, 0x1012, 0, 4, {1, 2, 3, 0}, 1,
-             {{0, 4}}},
-            {"FR22", "noacc 4 sites, order B C D A, rename B-D", 0x0, 0x1012, 0, 4, {1, 2, 3, 0}, 1,
-             {{1, 3}}},
-            {"FR23", "noacc 3 sites, order B C D (A not mapped), rename B-D", 0x0, 0x1012, 0, 4,
-             {1, 2, 3, -1}, 1, {{1, 3}}},
-            {"FR24", "noacc 4 sites, order A C B D, rename all", 0x0, 0x1012, 0, 4, {0, 2, 1, 3}, 1,
-             {{0, 4}}},
-            {"FR25", "noacc order M R L, rename R, then M, then L", 0x0, 0x1012, 0, 3,
-             {1, 2, 0, -1}, 3, {{2, 1}, {1, 1}, {0, 1}}},
-            {"FR26", "noacc order M R L, rename L, then M, then R", 0x0, 0x1012, 0, 3,
-             {1, 2, 0, -1}, 3, {{0, 1}, {1, 1}, {2, 1}}},
-            {"FR27", "noacc order M R L, rename M-R, then L", 0x0, 0x1012, 0, 3, {1, 2, 0, -1}, 2,
-             {{1, 2}, {0, 1}}},
-            {"FR28", "noacc order M R L, a reserved page on each side, rename all", 0x0, 0x1012, 1,
-             3, {1, 2, 0, -1}, 1, {{0, 3}}},
-            {"FR29", "noacc order R L, a reserved page on each side, rename both", 0x0, 0x1012, 1, 2,
-             {1, 0, -1, -1}, 1, {{0, 2}}},
-            {"FR30", "void+shared 2 sites, left first, rename both", 0x0, 0x111, 0, 2,
-             {0, 1, -1, -1}, 1, {{0, 2}}},
-            {"FR31", "void+shared 2 sites, right first, rename both", 0x0, 0x111, 0, 2,
-             {1, 0, -1, -1}, 1, {{0, 2}}},
-            {"FR32", "void 3 sites, order M R L, rename all", 0x0, 0x110, 0, 3, {1, 2, 0, -1}, 1,
-             {{0, 3}}},
-            {"FR33", "void 3 sites, order R M L, rename all", 0x0, 0x110, 0, 3, {2, 1, 0, -1}, 1,
-             {{0, 3}}},
-        };
-        static int32_t (*const site4[4])(void*, int32_t, int32_t) = {fr_a, fr_b, fr_c, fr_d};
-        for (const FrCase& fc : fr2) {
-            Line l = head(fc.id, fc.name);
-            const int total = fc.n + 2 * fc.margin;
-            void* a = 0;
-            if (sceKernelReserveVirtualRange(&a, (size_t)total * PG, 0, 0) != 0) {
-                l.s("SKIP").end();
-                continue;
-            }
-            uint8_t* b = (uint8_t*)a + (size_t)fc.margin * PG;
-            for (int k = 0; k < 4 && fc.order[k] >= 0; k++) {
-                const int pg = fc.order[k];
-                l.c(ncode(site4[pg](b + (size_t)pg * PG, fc.prot, fc.flags)));
-            }
-            auto state = [&]() {
-                l.c(' ');
-                co_scan(l, (uint64_t)b, (uint64_t)fc.n * PG);
-                l.s(" n=");
-                for (int k = 0; k < fc.n; k++)
-                    fr_name(l, b + (size_t)k * PG);
-            };
-            state();
-            for (int k = 0; k < fc.nren; k++) {
-                l.s(" | ").c(ncode(sceKernelSetVirtualRangeName(b + (size_t)fc.ren[k][0] * PG,
-                                                                (size_t)fc.ren[k][1] * PG,
-                                                                "Mapping")));
-                state();
-            }
-            HF(sceKernelMunmap(a, (size_t)total * PG));
-            l.end();
-        }
+        for (const FrCase& fc : g_fr2)
+            fr_case_probe(fc);
     }
     {
         // test_550.cpp :148, 64 MiB and 16 pieces instead of 4 GiB and 48+10
@@ -12443,6 +12458,31 @@ static void xv_vq(Line& l, uint64_t at, int32_t flags, uint64_t own) {
     }
 }
 
+// PG4 (a function of its own from round 135: run_xv and the short run's run_sweep call it)
+static void pg4_probe() {
+    // fpPS4 sys_query_memory_protection below SDK 10.00: the whole map entry (the reservation)
+    say("PG4 starting");
+    Line l = head("PG4", "qprot on a committed block (2nd of 2M): start-end rel reservation, prot");
+    uint64_t px = 0;
+    HF(sceKernelMemoryPoolExpand(0, g_dmem, 0x20000, 0x10000, &px));
+    void* rv = 0;
+    if (sceKernelMemoryPoolReserve(0, 0x200000, 0, 0, &rv) == 0) {
+        uint8_t* R = (uint8_t*)rv;
+        if (sceKernelMemoryPoolCommit(R + 0x10000, 0x10000, 0, 0x3, 0) == 0) {
+            void* s0 = 0;
+            void* e0 = 0;
+            int32_t p = 0;
+            const int32_t q = sceKernelQueryMemoryProtection(R + 0x10000, &s0, &e0, &p);
+            l.c(ncode(q));
+            if (q == 0)
+                l.c(' ').shex((long long)((uint64_t)s0 - (uint64_t)R)).c('-').shex(
+                    (long long)((uint64_t)e0 - (uint64_t)R)).s(" p=").hex((uint32_t)p);
+        }
+        HF(sceKernelMunmap(rv, 0x200000));
+    }
+    unk(l).end();
+}
+
 static void run_xv() {
     say("== XV cross-verification (fpPS4 kern rules, widened rules)");
     int32_t rr = 0;
@@ -12485,27 +12525,7 @@ static void run_xv() {
         unk(l).end();
     }
     {
-        // fpPS4 sys_query_memory_protection below SDK 10.00: the whole map entry (the reservation)
-        say("PG4 starting");
-        Line l = head("PG4", "qprot on a committed block (2nd of 2M): start-end rel reservation, prot");
-        uint64_t px = 0;
-        HF(sceKernelMemoryPoolExpand(0, g_dmem, 0x20000, 0x10000, &px));
-        void* rv = 0;
-        if (sceKernelMemoryPoolReserve(0, 0x200000, 0, 0, &rv) == 0) {
-            uint8_t* R = (uint8_t*)rv;
-            if (sceKernelMemoryPoolCommit(R + 0x10000, 0x10000, 0, 0x3, 0) == 0) {
-                void* s0 = 0;
-                void* e0 = 0;
-                int32_t p = 0;
-                const int32_t q = sceKernelQueryMemoryProtection(R + 0x10000, &s0, &e0, &p);
-                l.c(ncode(q));
-                if (q == 0)
-                    l.c(' ').shex((long long)((uint64_t)s0 - (uint64_t)R)).c('-').shex(
-                        (long long)((uint64_t)e0 - (uint64_t)R)).s(" p=").hex((uint32_t)p);
-            }
-            HF(sceKernelMunmap(rv, 0x200000));
-        }
-        unk(l).end();
+        pg4_probe();
     }
     {
         // fpPS4 sys_mmap maximum protection for files
@@ -13529,6 +13549,31 @@ static bool section_begin(const char* name) {
     return true;
 }
 
+// Round 135, short run only: the probes of the LEGACY part whose PS4 result is one thing at SDK 5.50
+// and another at 10.00 (the PS4's full runs of rounds 131 and 134), so that a short run over the SDK
+// versions between them names the version each changes at. The same probes, IDs and lines as in the
+// LEGACY part; a full run has them there and does not run this.
+//   FR15, FR16, FR21, FR24, FR28, FR32  the rename walk of sceKernelSetVirtualRangeName (with FR34,
+//         FR35 of the NEW part): version not measured
+//   PG4, PC1  sceKernelQueryMemoryProtection on pool memory, range and protection: 10.00 by the first
+//         sweep (analysis/VERIFY.md); every other line that differs between 5.50 and 10.00 is this
+//         call again (PG1, MPR1, EX5, PB2, PB3, CV40-CV94 and the SB lines)
+// PG4 goes first of the two: it gives the pool the blocks PC1 commits from (in a full run earlier
+// sections have).
+static void run_sweep() {
+    say("== SWEEP  the LEGACY probes that differ between SDK 5.50 and 10.00 on the PS4 (short run only)");
+    fr3_probe(2);
+    fr3_probe(3);
+    for (const FrCase& fc : g_fr2) {
+        const char* const id = fc.id;
+        const int num = (id[2] - '0') * 10 + (id[3] - '0');
+        if (num == 21 || num == 24 || num == 28 || num == 32)
+            fr_case_probe(fc);
+    }
+    pg4_probe();
+    pc1_probe();
+}
+
 #define SECTION(fn)                                                                                \
     do {                                                                                           \
         if (section_begin(#fn))                                                                    \
@@ -13618,7 +13663,7 @@ int main(void) {
     }
     say("===== DMEM RELEASE TEST =====");
     // The round of the test: two results files compare only when this line is the same.
-    say("ROUND 134");
+    say("ROUND 135");
     {
         // a full run: asked for by the build, or by a file named dmem_full next to the results
         char full_path[64];
@@ -13652,6 +13697,10 @@ int main(void) {
         neighbours();
         g_section = "new";
         SECTION(run_new);
+    }
+    if (!g_full && sanity_ok) {
+        g_section = "sweep";
+        SECTION(run_sweep);
     }
     if (g_full && sanity_ok) {
         // a run resumed in the NEW part writes again from here on

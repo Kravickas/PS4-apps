@@ -10,6 +10,8 @@ From round 132 a results file has parts:
   == S ...       the checks every run starts with
   == NEW ...     the probes whose PS4 result is not known yet (every run)
   == LEGACY n    every other section, unchanged since round n; only in a full run (MODE full)
+  == SWEEP       round 135, short run only: the LEGACY probes that differ between SDK 5.50 and
+                 10.00 on the PS4, run again there (same IDs and lines as in the LEGACY part)
 The first form compares two runs of one round. When one is short and the other full, the full
 one's LEGACY part is left out. The second form compares the LEGACY part (and the S part) of a
 full run with the PS4's results of round n (analysis/ps4_ref); the NEW part, the ROUND and MODE
@@ -63,8 +65,9 @@ def is_result(l):
 
 
 def parts(lines):
-    """The lines up to DONE as (S part, NEW part, LEGACY part); before round 132 all is S."""
-    out = ([], [], [])
+    """The lines up to DONE as (S part, NEW part, LEGACY part, SWEEP part); before round 132 all
+    is S. The SWEEP part (round 135, short run only) reruns some LEGACY probes."""
+    out = ([], [], [], [])
     cur = 0
     for l in lines:
         if l == "===== DONE =====" or l.startswith("COUNT result lines="):
@@ -73,8 +76,35 @@ def parts(lines):
             cur = 1
         elif l.startswith("== LEGACY "):
             cur = 2
+        elif l.startswith("== SWEEP"):
+            cur = 3
         out[cur].append(l)
     return out
+
+
+def compare_sweep(pa, pb, A, B):
+    """--ref with a short run: its SWEEP part against the same probes of the reference."""
+    sa, _, ga, _ = parts(A)
+    _, ra, _ = parse(sa + ga)
+    _, rb, _ = parse(parts(B)[3])
+    print(f"== {os.path.basename(pa)}  |  {os.path.basename(pb)}")
+    print("  note: the second file is a short run: its SWEEP part against the same probes of the "
+          "reference")
+    same, differ = 0, set()
+    for k, b in rb.items():
+        a = ra.get(k)
+        if a == b:
+            same += 1
+            continue
+        differ.add(k[0])
+        print(f"  1: {a if a is not None else '(not in the reference)'}")
+        print(f"  2: {b}")
+        if a is not None:
+            print(f"     {mark(a, b)}")
+    ok = not differ and same > 0
+    print(f"  SWEEP lines: {same} same, {len(rb) - same} differ")
+    print("\n  VERDICT: " + ("same behaviour" if ok else "NOT the same"))
+    return ok, differ, set()
 
 
 def parse(lines):
@@ -183,6 +213,8 @@ def compare(pa, pb, show_layout, ref=False):
     if ref:
         # the reference's round must be the one the full run's LEGACY part is unchanged since
         ref_round = ia["legacy"] or (ia["round"] or "").replace("ROUND ", "")
+        if ib["legacy"] is None and parts(B)[3]:
+            return compare_sweep(pa, pb, A, B)
         if ib["legacy"] is None:
             print(f"== {os.path.basename(pa)}  |  {os.path.basename(pb)}")
             print("  CHECK FAILED: the second file has no LEGACY part: it is not a full run")
@@ -191,8 +223,8 @@ def compare(pa, pb, show_layout, ref=False):
         elif ib["legacy"] != ref_round:
             problems.append(f"the second file's LEGACY part is of round {ib['legacy']}, the "
                             f"reference is of round {ref_round}")
-        sa, _, ga = parts(A)
-        sb, _, gb = parts(B)
+        sa, _, ga, _ = parts(A)
+        sb, _, gb, _ = parts(B)
         A_cmp, B_cmp = sa + ga, sb + gb
         skip_keys = {"ROUND", "MODE"}
         notes.append("reference comparison: S and LEGACY parts; NEW part, ROUND, MODE and the "
@@ -202,12 +234,12 @@ def compare(pa, pb, show_layout, ref=False):
             problems.append(f"ROUND differs or is missing: {ia['round']!r} | {ib['round']!r}")
         A_cmp, B_cmp = A, B
         if ia["mode"] != ib["mode"] and {ia["mode"], ib["mode"]} == {"short", "full"}:
-            sa, na_, _ = parts(A)
-            sb, nb_, _ = parts(B)
+            sa, na_, _, _ = parts(A)
+            sb, nb_, _, _ = parts(B)
             A_cmp, B_cmp = sa + na_, sb + nb_
             skip_keys = {"MODE"}
-            notes.append("one run is short, the other full: the full run's LEGACY part is left "
-                         "out (compare it with --ref)")
+            notes.append("one run is short, the other full: the full run's LEGACY part and the "
+                         "short run's SWEEP part are left out (compare them with --ref)")
     if A_cmp is not A:
         _, ra, la = parse(A_cmp)
         _, rb, lb = parse(B_cmp)

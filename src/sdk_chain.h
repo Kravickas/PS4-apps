@@ -19,5 +19,16 @@ static const uint32_t g_chain_sdks[] = {
     0x05038001,
     0x05058001,
     0x05508001,
+    // round 135: the versions between 5.50 and 10.00. The rename walk of SetVirtualRangeName (FR15,
+    // FR16, FR21, FR24, FR28, FR32, FR34, FR35) is one way up to 5.50 and the other at 10.00 and
+    // 12.00 (measured); these runs say where it changes.
+    0x06008001,
+    0x06508001,
+    0x07008001,
+    0x07508001,
+    0x08008001,
+    0x08508001,
+    0x09008001,
+    0x09508001,
 };
 static const int g_chain_n = (int)(sizeof(g_chain_sdks) / sizeof(g_chain_sdks[0]));

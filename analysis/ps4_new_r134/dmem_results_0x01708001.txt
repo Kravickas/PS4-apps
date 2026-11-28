@@ -1,0 +1,21 @@
+===== DMEM RELEASE TEST =====
+ROUND 134
+MODE short
+SDK version 1708001
+dmem size=120000000  page=4000  screen=1
+phys: A alloc F free | va: M ok m changed n no-read r backing freed . unmapped
+== S  probes
+S1   query start / mid of alloc     q0=0        q1=0        start=0 end=8000 (block is 0..8000) mtype=3
+S2   map 2pg, query prot            ret=0        prot=3 va=[MM]
+== S3-S7 query extent, neighbours A|B|D type 3 between type-0 walls, rel to B (0..10000)
+S3   query B, all unmapped          ret=0        start=-10000 end=20000 mtype=3
+S4   query B, A mapped              ret=0        start=-10000 end=20000 mtype=3
+S5   query B, A and D mapped        ret=0        start=-10000 end=20000 mtype=3
+S6   query A (mapped)               ret=0        start=-10000 end=20000 mtype=3
+S7   query D (mapped)               ret=0        start=-10000 end=20000 mtype=3
+== NEW  probes whose PS4 result is not known yet
+FR34 noacc: M, R, then L under M's name; then rename all ooo 0-4,4-8,8-C n=bbc | o 0-4,4-8,8-C n=MMM
+FR35 noacc: B, C, A; rename C, then A-B ooo 0-4,4-8,8-C n=abc | o 0-4,4-8,8-C n=abM | o 0-4,4-8,8-C n=MMM
+COUNT result lines=12 layout lines=0
+===== DONE =====
+SDK chain: run 2 of 11 done, next SDK version 2008001
