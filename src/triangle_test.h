@@ -110,6 +110,20 @@
  *          viewport to the right and up), PA_CL_GB_* 1 / 2 / (1.5, 1.25), with and without a
  *          vertex window offset; every pixel against two models: clipped to the guard band, then
  *          offset (MODEL), or offset, then clipped (OFFSET FIRST).
+ * GX       guard band behaviour, coverage map per pixel against models: the shape clipped to the
+ *          guard band of the registers (CLIP_REG), of 1 (CLIP_1), of |register| (CLIP_REG_ABS),
+ *          only in x / y at 1, not clipped (NOCLIP), no pixels (NONE). Cases:
+ *            GL_*   guard band below 1 (0.5 / 0.75 / 0.25), the viewport triangle, viewport
+ *                   64,32-192,96
+ *            GI_*   values with no valid range: 0, -1, -0, NaN, +inf, -inf, x 0 / y 1, x 1 / y NaN
+ *            GR_*   one vertex far left (x -500 .. -100000), viewport the whole target, guard band 1
+ *                   or 100000, PA_SU_VTX_CNTL.QUANT_MODE 5 / 6 / 7 (16.8 / 14.10 / 12.12 fixed
+ *                   point); GR_H: 12.12, the far vertex at x 3000, PA_SU_HARDWARE_SCREEN_OFFSET 0 /
+ *                   2048 px; GR_O: 12.12, far vertex at x 2000, vertex window offset 0 / 100
+ *            GC_*   PA_CL_CLIP_CNTL.CLIP_DISABLE with guard band 1 / 2 / 0.5
+ *            GD_*   16 px points centred 4 / 12 px right of the viewport and 4 px inside, 8 px wide
+ *                   lines outside (vertical) and across (horizontal) the right edge, clip /
+ *                   discard guard band (1, 1), (1, 2), (2, 2)
  *
  * After a crash or a GPU hang close the app and launch it again: the step that was running is
  * logged as CRASHED / HUNG and skipped. TRIANGLE_BUILD changes restart the run (log truncated).
@@ -118,7 +132,7 @@
  * linear image readbacks (the CPU reads GPU results). */
 #include "ps_triangle.h"
 
-#define TRIANGLE_BUILD "triangle-6"
+#define TRIANGLE_BUILD "triangle-7"
 #define TRIANGLE_TIMEOUT_US 2000000u
 #define TRIANGLE_SHOW_S 10
 #define TRIANGLE_DCB_DW 0x4000u
@@ -718,7 +732,7 @@ struct TriangleContext {
     uint32_t* scratch_map;
     uint16_t* ib;    /* 32768 indices */
     uint32_t* flags; /* 65536 */
-    void *vs_fetch, *vs_full, *vs_index, *vs_raw, *vs_raw2, *ps_cov, *fetch;
+    void *vs_fetch, *vs_full, *vs_index, *vs_raw, *vs_raw2, *vs_pos, *ps_cov, *fetch;
     /* RP */
     void *rp_vs, *rp_ps, *rp_fetch;
     uint32_t* rp_vsharps; /* pos, clr */
@@ -790,6 +804,7 @@ static int triangle_alloc(struct TriangleContext* c) {
     c->vs_index = tri_alloc(sizeof(tri_vs_index_bin), 0x1000);
     c->vs_raw = tri_alloc(sizeof(tri_vs_raw_bin), 0x1000);
     c->vs_raw2 = tri_alloc(sizeof(tri_vs_raw2_bin), 0x1000);
+    c->vs_pos = tri_alloc(sizeof(tri_vs_pos_bin), 0x1000);
     c->ps_cov = tri_alloc(sizeof(tri_ps_cov_bin), 0x1000);
     c->fetch = tri_alloc(sizeof(tri_fetch_bin), 0x1000);
     c->rp_vs = tri_alloc(sizeof(k_rp_vs), 0x1000);
@@ -804,7 +819,7 @@ static int triangle_alloc(struct TriangleContext* c) {
     c->rp_index = tri_alloc_reversed();
     if (!(c->dcb && c->fence && c->data && c->rpdata && c->tab && c->out && c->rt && c->map &&
           c->scratch_map && c->ib && c->flags && c->vs_fetch && c->vs_full && c->vs_index &&
-          c->vs_raw && c->vs_raw2 && c->ps_cov && c->fetch && c->rp_vs && c->rp_ps && c->rp_fetch &&
+          c->vs_raw && c->vs_raw2 && c->vs_pos && c->ps_cov && c->fetch && c->rp_vs && c->rp_ps && c->rp_fetch &&
           c->rp_vsharps && c->rp_vertices && c->rp_vindex && c->rp_wait && c->rp_index))
         return 0;
     my_memcpy(c->vs_fetch, tri_vs_fetch_bin, sizeof(tri_vs_fetch_bin));
@@ -812,6 +827,7 @@ static int triangle_alloc(struct TriangleContext* c) {
     my_memcpy(c->vs_index, tri_vs_index_bin, sizeof(tri_vs_index_bin));
     my_memcpy(c->vs_raw, tri_vs_raw_bin, sizeof(tri_vs_raw_bin));
     my_memcpy(c->vs_raw2, tri_vs_raw2_bin, sizeof(tri_vs_raw2_bin));
+    my_memcpy(c->vs_pos, tri_vs_pos_bin, sizeof(tri_vs_pos_bin));
     my_memcpy(c->ps_cov, tri_ps_cov_bin, sizeof(tri_ps_cov_bin));
     my_memcpy(c->fetch, tri_fetch_bin, sizeof(tri_fetch_bin));
     my_memcpy(c->rp_vs, k_rp_vs, sizeof(k_rp_vs));
@@ -1763,6 +1779,440 @@ static int tri_gb_case(struct TriangleContext* c, int k) {
     return 0;
 }
 
+/* ==== GX: guard band behaviour ==================================================================
+ */
+#define TRI_F1 0x3F800000u
+#define TRI_F2 0x40000000u
+#define TRI_FBIG 0x47C35000u /* 100000.0 */
+enum { TRI_GX_FULL, TRI_GX_TRI, TRI_GX_POINT, TRI_GX_VLINE, TRI_GX_HLINE };
+struct TriGxCase {
+    char id[24];
+    uint8_t shape, vp_full;
+    uint32_t gb[4]; /* PA_CL_GB_VERT_CLIP_ADJ, VERT_DISC_ADJ, HORZ_CLIP_ADJ, HORZ_DISC_ADJ */
+    uint32_t vtx_cntl, hwso, clip_disable;
+    int16_t ox;
+    uint32_t size; /* point / line width in pixels */
+    float v[3][2]; /* window coordinates (shape TRI: 3 vertices, POINT: centre, LINE: 2 ends) */
+};
+#define TRI_NGX 54
+static struct TriGxCase g_tri_gx[TRI_NGX];
+static int g_tri_ngx;
+static uint32_t tri_fu(float f) {
+    union {
+        float f;
+        uint32_t u;
+    } v = {f};
+    return v.u;
+}
+static float tri_uf(uint32_t u) {
+    union {
+        uint32_t u;
+        float f;
+    } v = {u};
+    return v.f;
+}
+static struct TriGxCase* tri_gx_add(const char* id, int shape, int vp_full, uint32_t x_clip,
+                                    uint32_t x_disc, uint32_t y_clip, uint32_t y_disc) {
+    struct TriGxCase* g = &g_tri_gx[g_tri_ngx++];
+    my_memset(g, 0, sizeof(*g));
+    for (int i = 0; id[i] && i < 23; i++)
+        g->id[i] = id[i];
+    g->shape = (uint8_t)shape;
+    g->vp_full = (uint8_t)vp_full;
+    g->gb[0] = y_clip;
+    g->gb[1] = y_disc;
+    g->gb[2] = x_clip;
+    g->gb[3] = x_disc;
+    g->vtx_cntl = 0x2Du;
+    g->size = 1;
+    return g;
+}
+static void tri_gx_name(char* out, const char* p, int a, int b) {
+    int n = 0;
+    while (*p)
+        out[n++] = *p++;
+    char d[12];
+    int k = 0;
+    unsigned v = (unsigned)a;
+    do {
+        d[k++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (k)
+        out[n++] = d[--k];
+    if (b >= 0) {
+        out[n++] = '_';
+        v = (unsigned)b;
+        do {
+            d[k++] = (char)('0' + v % 10);
+            v /= 10;
+        } while (v);
+        while (k)
+            out[n++] = d[--k];
+    }
+    out[n] = 0;
+}
+static void tri_gx_cases(void) {
+    g_tri_ngx = 0;
+    /* GL: guard band below 1 (the viewport triangle of tri_vs_full, viewport 64,32-192,96). */
+    static const float gl[4][2] = {{0.5f, 0.5f}, {0.75f, 0.5f}, {0.5f, 1.0f}, {1.0f, 0.25f}};
+    for (int i = 0; i < 4; i++) {
+        char id[24];
+        tri_gx_name(id, "GL_", i, -1);
+        tri_gx_add(id, TRI_GX_FULL, 0, tri_fu(gl[i][0]), TRI_F1, tri_fu(gl[i][1]), TRI_F1);
+    }
+    /* GI: guard band values with no valid range: 0, -1, -0, NaN, +inf, -inf, mixed. */
+    static const uint32_t gi[8][2] = {
+        {0u, 0u},                   {0xBF800000u, 0xBF800000u}, {0x80000000u, 0x80000000u},
+        {0x7FC00000u, 0x7FC00000u}, {0x7F800000u, 0x7F800000u}, {0xFF800000u, 0xFF800000u},
+        {0u, TRI_F1},               {TRI_F1, 0x7FC00000u}};
+    for (int i = 0; i < 8; i++) {
+        char id[24];
+        tri_gx_name(id, "GI_", i, -1);
+        tri_gx_add(id, TRI_GX_FULL, 0, gi[i][0], TRI_F1, gi[i][1], TRI_F1);
+    }
+    /* GR: a triangle with one vertex far left, the viewport the whole target, QUANT_MODE 5 / 6 / 7
+       (16.8 / 14.10 / 12.12 fixed point), guard band 1 (clipped at the target) or 100000. */
+    static const int gr[3][4] = {
+        {1000, 20000, 40000, 100000}, {1000, 6000, 10000, 40000}, {500, 1500, 3000, 10000}};
+    for (int q = 0; q < 3; q++)
+        for (int d = 0; d < 4; d++)
+            for (int big = 0; big < 2; big++) {
+                char id[24];
+                tri_gx_name(id, big ? "GR_BIG_Q" : "GR_1_Q", 5 + q, gr[q][d]);
+                const uint32_t gbv = big ? TRI_FBIG : TRI_F1;
+                struct TriGxCase* g = tri_gx_add(id, TRI_GX_TRI, 1, gbv, gbv, gbv, gbv);
+                g->vtx_cntl = (0x2Du & ~0x38u) | ((uint32_t)(5 + q) << 3);
+                g->v[0][0] = -(float)gr[q][d];
+                g->v[0][1] = 40.37f;
+                g->v[1][0] = 250.37f;
+                g->v[1][1] = 10.37f;
+                g->v[2][0] = 250.37f;
+                g->v[2][1] = 120.37f;
+            }
+    /* GR_H: 12.12, the far vertex right at x 3000, hardware screen offset 0 / 2048 px. */
+    for (int h = 0; h < 2; h++) {
+        char id[24];
+        tri_gx_name(id, "GR_H", h ? 2048 : 0, -1);
+        struct TriGxCase* g = tri_gx_add(id, TRI_GX_TRI, 1, TRI_FBIG, TRI_FBIG, TRI_FBIG, TRI_FBIG);
+        g->vtx_cntl = (0x2Du & ~0x38u) | (7u << 3);
+        g->hwso = h ? (2048u / 16u) : 0u;
+        g->v[0][0] = 3000.0f;
+        g->v[0][1] = 40.37f;
+        g->v[1][0] = 5.37f;
+        g->v[1][1] = 10.37f;
+        g->v[2][0] = 5.37f;
+        g->v[2][1] = 120.37f;
+    }
+    /* GR_O: 12.12, far vertex at x 2000, vertex window offset 0 / 100. */
+    for (int o = 0; o < 2; o++) {
+        char id[24];
+        tri_gx_name(id, "GR_O", o ? 100 : 0, -1);
+        struct TriGxCase* g = tri_gx_add(id, TRI_GX_TRI, 1, TRI_FBIG, TRI_FBIG, TRI_FBIG, TRI_FBIG);
+        g->vtx_cntl = (0x2Du & ~0x38u) | (7u << 3);
+        g->ox = (int16_t)(o ? 100 : 0);
+        g->v[0][0] = 2000.0f;
+        g->v[0][1] = 40.37f;
+        g->v[1][0] = 5.37f;
+        g->v[1][1] = 10.37f;
+        g->v[2][0] = 5.37f;
+        g->v[2][1] = 120.37f;
+    }
+    /* GC: PA_CL_CLIP_CNTL.CLIP_DISABLE with guard band 1 / 2 / 0.5. */
+    static const uint32_t gc[3] = {TRI_F1, TRI_F2, 0x3F000000u};
+    for (int i = 0; i < 3; i++) {
+        char id[24];
+        tri_gx_name(id, "GC_", i, -1);
+        struct TriGxCase* g = tri_gx_add(id, TRI_GX_FULL, 0, gc[i], TRI_F1, gc[i], TRI_F1);
+        g->clip_disable = 1;
+    }
+    /* GD: 16 px points centred 4 / 12 px right of the viewport (x 196 / 204, y 64) and one 4 px
+       inside (188), lines 8 px wide: vertical at x 196 (y 40..90) and horizontal across the right
+       edge (x 150..230, y 64); clip / discard guard band (1, 1), (1, 2), (2, 2). */
+    static const uint32_t gd[3][2] = {{TRI_F1, TRI_F1}, {TRI_F1, TRI_F2}, {TRI_F2, TRI_F2}};
+    static const int gdx[2] = {196, 204};
+    for (int p = 0; p < 2; p++)
+        for (int m = 0; m < 3; m++) {
+            char id[24];
+            tri_gx_name(id, "GD_P", gdx[p], m);
+            struct TriGxCase* g =
+                tri_gx_add(id, TRI_GX_POINT, 0, gd[m][0], gd[m][1], gd[m][0], gd[m][1]);
+            g->size = 16;
+            g->v[0][0] = (float)gdx[p];
+            g->v[0][1] = 64.0f;
+        }
+    {
+        struct TriGxCase* g =
+            tri_gx_add("GD_P188_0", TRI_GX_POINT, 0, TRI_F1, TRI_F1, TRI_F1, TRI_F1);
+        g->size = 16;
+        g->v[0][0] = 188.0f;
+        g->v[0][1] = 64.0f;
+    }
+    for (int m = 0; m < 3; m++) {
+        char id[24];
+        tri_gx_name(id, "GD_V196_", m, -1);
+        struct TriGxCase* g =
+            tri_gx_add(id, TRI_GX_VLINE, 0, gd[m][0], gd[m][1], gd[m][0], gd[m][1]);
+        g->size = 8;
+        g->v[0][0] = 196.0f;
+        g->v[0][1] = 40.0f;
+        g->v[1][0] = 196.0f;
+        g->v[1][1] = 90.0f;
+    }
+    {
+        struct TriGxCase* g =
+            tri_gx_add("GD_H150_230", TRI_GX_HLINE, 0, TRI_F1, TRI_F1, TRI_F1, TRI_F1);
+        g->size = 8;
+        g->v[0][0] = 150.0f;
+        g->v[0][1] = 64.0f;
+        g->v[1][0] = 230.0f;
+        g->v[1][1] = 64.0f;
+    }
+}
+
+/* Viewport: 0 = 64,32-192,96 (x 128 +- 64, y 64 -+ 32), 1 = the target (x 128 +- 128, y 64 -+ 64). */
+static void tri_gx_viewport(const struct TriGxCase* g, float* sx, float* cx, float* sy,
+                            float* cy) {
+    *sx = g->vp_full ? 128.0f : 64.0f;
+    *cx = 128.0f;
+    *sy = g->vp_full ? -64.0f : -32.0f;
+    *cy = 64.0f;
+}
+/* The shape's window coordinates (tri_vs_full: NDC (-1,-1), (3,-1), (-1,3)). */
+static void tri_gx_vertices(const struct TriGxCase* g, float v[3][2]) {
+    float sx, cx, sy, cy;
+    tri_gx_viewport(g, &sx, &cx, &sy, &cy);
+    if (g->shape == TRI_GX_FULL) {
+        static const float n[3][2] = {{-1.0f, -1.0f}, {3.0f, -1.0f}, {-1.0f, 3.0f}};
+        for (int i = 0; i < 3; i++) {
+            v[i][0] = cx + sx * n[i][0];
+            v[i][1] = cy + sy * n[i][1];
+        }
+    } else {
+        my_memcpy(v, g->v, sizeof(g->v));
+    }
+}
+static double tri_edge(const float* a, const float* b, double x, double y) {
+    return ((double)b[0] - a[0]) * (y - a[1]) - ((double)b[1] - a[1]) * (x - a[0]);
+}
+/* Whether the shape covers pixel centre (x, y) in window coordinates before the window offset. */
+static int tri_gx_shape(const struct TriGxCase* g, const float v[3][2], double x, double y) {
+    const double h = g->size * 0.5;
+    switch (g->shape) {
+    case TRI_GX_POINT:
+        return x >= v[0][0] - h && x < v[0][0] + h && y >= v[0][1] - h && y < v[0][1] + h;
+    case TRI_GX_VLINE:
+        return x >= v[0][0] - h && x < v[0][0] + h && y >= v[0][1] && y < v[1][1];
+    case TRI_GX_HLINE:
+        return y >= v[0][1] - h && y < v[0][1] + h && x >= v[0][0] && x < v[1][0];
+    default: {
+        const double e0 = tri_edge(v[0], v[1], x, y), e1 = tri_edge(v[1], v[2], x, y),
+                     e2 = tri_edge(v[2], v[0], x, y);
+        return (e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 <= 0 && e1 <= 0 && e2 <= 0);
+    }
+    }
+}
+/* Models: the pixels the shape covers clipped to the guard band (gx, gy; < 0 = not clipped),
+   offset, in the target; kind 0 = clipped / none. */
+#define TRI_GX_NM 7
+static const char* const k_tri_gx_model[TRI_GX_NM] = {
+    "CLIP_REG", "CLIP_1", "NOCLIP", "NONE", "CLIP_X1_ONLY", "CLIP_Y1_ONLY", "CLIP_REG_ABS"};
+static int tri_gx_model(const struct TriGxCase* g, const float v[3][2], int m, int px, int py) {
+    if (m == 3)
+        return 0;
+    float sx, cx, sy, cy;
+    tri_gx_viewport(g, &sx, &cx, &sy, &cy);
+    const double x = px + 0.5 - g->ox, y = py + 0.5;
+    if (!tri_gx_shape(g, v, x, y))
+        return 0;
+    double gx = -1.0, gy = -1.0;
+    const float rx = tri_uf(g->gb[2]), ry = tri_uf(g->gb[0]);
+    switch (m) {
+    case 0:
+        gx = rx;
+        gy = ry;
+        if (!(gx > 0.0) || !(gy > 0.0))
+            return -1;
+        break;
+    case 1:
+        gx = gy = 1.0;
+        break;
+    case 2:
+        return 1;
+    case 4:
+        gx = 1.0;
+        break;
+    case 5:
+        gy = 1.0;
+        break;
+    default:
+        gx = rx < 0 ? -rx : rx;
+        gy = ry < 0 ? -ry : ry;
+        if (!(gx > 0.0) || !(gy > 0.0))
+            return -1;
+        break;
+    }
+    const double nx = (x - cx) / sx, ny = (y - cy) / (sy < 0 ? -sy : sy);
+    if (gx >= 0.0 && (nx > gx || nx < -gx))
+        return 0;
+    if (gy >= 0.0 && (ny > gy || ny < -gy))
+        return 0;
+    return 1;
+}
+static void tri_gx_float(uint32_t u) {
+    const float f = tri_uf(u);
+    if (u == 0x7F800000u)
+        tri_s("+inf");
+    else if (u == 0xFF800000u)
+        tri_s("-inf");
+    else if ((u & 0x7F800000u) == 0x7F800000u)
+        tri_s("NaN");
+    else {
+        if (u & 0x80000000u)
+            tri_s("-");
+        const float a = f < 0 ? -f : f;
+        tri_u((unsigned long long)a);
+        tri_s(".");
+        tri_u((unsigned long long)((a - (float)(unsigned long long)a) * 100.0f + 0.5f));
+    }
+}
+static int tri_gx_case(struct TriangleContext* c, int k) {
+    const struct TriGxCase* g = &g_tri_gx[k];
+    my_memset(c->map, 0, TRIANGLE_RT_PX * 4);
+    uint32_t* ttst = c->tab + 0x3D00;
+    uint32_t* tvs = c->tab + 0x3B00;
+    float* pos = (float*)(c->tab + 0x3B40);
+    const uint32_t value = 0x300u + (uint32_t)k;
+    tri_cov_table(ttst, c->map, TRIANGLE_RT_W, TRIANGLE_RT_PX, value, 1, 1, 1, 1);
+    float sx, cx, sy, cy;
+    tri_gx_viewport(g, &sx, &cx, &sy, &cy);
+    float v[3][2];
+    tri_gx_vertices(g, v);
+    const int nv = g->shape == TRI_GX_POINT ? 1 : g->shape >= TRI_GX_VLINE ? 2 : 3;
+    for (int i = 0; i < 3; i++) {
+        pos[i * 4 + 0] = (v[i][0] - cx) / sx;
+        pos[i * 4 + 1] = (v[i][1] - cy) / sy;
+        pos[i * 4 + 2] = 0.0f;
+        pos[i * 4 + 3] = 1.0f;
+    }
+    tri_vsharp(tvs, (uint64_t)(uintptr_t)pos, 0, 64, 0, 4, 4);
+    struct PM4Builder b;
+    tri_begin(&b, c);
+    tri_common(&b, c);
+    pm4_emit(&b, pm4_type3(PM4_SET_CONTEXT_REG, 7));
+    pm4_emit(&b, CTX_VIEWPORT0);
+    pm4_emit_f(&b, sx);
+    pm4_emit_f(&b, cx);
+    pm4_emit_f(&b, sy);
+    pm4_emit_f(&b, cy);
+    pm4_emit_f(&b, 1.0f);
+    pm4_emit_f(&b, 0.0f);
+    pm4_set_context_regs(&b, 0x2FA, g->gb, 4);
+    pm4_set_context_reg(&b, 0x2F9, g->vtx_cntl); /* PA_SU_VTX_CNTL */
+    pm4_set_context_reg(&b, 0x08D, g->hwso); /* PA_SU_HARDWARE_SCREEN_OFFSET */
+    pm4_set_context_reg(&b, 0x280, (g->size * 8u) | ((g->size * 8u) << 16)); /* PA_SU_POINT_SIZE */
+    pm4_set_context_reg(&b, 0x282, g->size * 8u); /* PA_SU_LINE_CNTL */
+    pm4_set_context_reg(&b, CTX_CLIPPER_CONTROL, (1u << 19) | (g->clip_disable << 16));
+    pm4_set_context_reg(&b, CTX_WINDOW_OFFSET, (uint32_t)(uint16_t)g->ox);
+    tri_scissor(&b, CTX_SCREEN_SCISSOR, 0, 0, TRIANGLE_RT_W, TRIANGLE_RT_H, 0);
+    tri_scissor(&b, CTX_WINDOW_SCISSOR, 0, 0, TRIANGLE_OPEN, TRIANGLE_OPEN, 1);
+    tri_scissor(&b, CTX_GENERIC_SCISSOR, 0, 0, TRIANGLE_OPEN, TRIANGLE_OPEN, 1);
+    tri_scissor(&b, CTX_VIEWPORT_SCISSOR0, 0, 0, TRIANGLE_OPEN, TRIANGLE_OPEN, 1);
+    pm4_set_context_reg(&b, CTX_MODE_CONTROL, 0);
+    pm4_set_context_reg(&b, CTX_POLYGON_CONTROL, g->ox != 0 ? (1u << 16) : 0u);
+    if (g->shape == TRI_GX_FULL) {
+        tri_vs(&b, c->vs_full, TRI_VS_FULL_RSRC1, 0);
+    } else {
+        tri_vs(&b, c->vs_pos, TRI_VS_POS_RSRC1, 2);
+        tri_ptr_ud(&b, SH_VS_USER_DATA_0, tvs);
+    }
+    pm4_set_uconfig_reg(&b, UCFG_PRIMITIVE_TYPE,
+                        g->shape == TRI_GX_POINT ? 1u : g->shape >= TRI_GX_VLINE ? 2u : 4u);
+    tri_ps(&b, c, ttst);
+    pm4_draw_index_auto(&b, (uint32_t)nv);
+    tri_end(&b, c);
+    int r = tri_kick(c, &b);
+    if (r == 0)
+        r = tri_wait(c);
+    if (r < 0)
+        return r;
+    uint32_t n_map = 0, n_model[TRI_GX_NM], miss[TRI_GX_NM];
+    int valid[TRI_GX_NM];
+    for (int m = 0; m < TRI_GX_NM; m++)
+        n_model[m] = miss[m] = 0, valid[m] = 1;
+    for (int y = 0; y < TRIANGLE_RT_H; y++)
+        for (int x = 0; x < TRIANGLE_RT_W; x++) {
+            const int got = c->map[y * TRIANGLE_RT_W + x] == value;
+            n_map += (uint32_t)got;
+            for (int m = 0; m < TRI_GX_NM; m++) {
+                const int want = tri_gx_model(g, v, m, x, y);
+                if (want < 0) {
+                    valid[m] = 0;
+                    continue;
+                }
+                n_model[m] += (uint32_t)want;
+                miss[m] += (uint32_t)(got != want);
+            }
+        }
+    int bb[4];
+    tri_bbox(c->map, value, bb);
+    tri_s(g->id);
+    tri_s(": guard band clip x ");
+    tri_gx_float(g->gb[2]);
+    tri_s(" y ");
+    tri_gx_float(g->gb[0]);
+    tri_s(" discard x ");
+    tri_gx_float(g->gb[3]);
+    tri_s(" y ");
+    tri_gx_float(g->gb[1]);
+    tri_s(" PA_SU_VTX_CNTL ");
+    tri_x(g->vtx_cntl, 2);
+    tri_s(" hw screen offset x ");
+    tri_u(g->hwso * 16u);
+    tri_s(g->clip_disable ? " CLIP_DISABLE" : "");
+    tri_s(" window offset ");
+    tri_i(g->ox);
+    tri_s(" viewport ");
+    tri_s(g->vp_full ? "0,0-256,128" : "64,32-192,96");
+    tri_s(g->shape == TRI_GX_POINT ? " point size " : g->shape >= TRI_GX_VLINE ? " line width " : "");
+    if (g->shape == TRI_GX_POINT || g->shape >= TRI_GX_VLINE)
+        tri_u(g->size);
+    tri_s("\n  vertices");
+    for (int i = 0; i < nv; i++) {
+        tri_s(" ");
+        tri_i((long long)v[i][0]);
+        tri_s(",");
+        tri_i((long long)v[i][1]);
+    }
+    tri_s("\n  pixels ");
+    tri_u(n_map);
+    tri_s(" bbox ");
+    tri_rect(bb);
+    tri_s("\n ");
+    for (int m = 0; m < TRI_GX_NM; m++) {
+        if (!valid[m])
+            continue;
+        tri_s(" ");
+        tri_s(k_tri_gx_model[m]);
+        tri_s(" ");
+        tri_u(n_model[m]);
+        tri_s("/");
+        tri_u(miss[m]);
+    }
+    tri_s(" (model px / differ)\n  summary");
+    int any = 0;
+    for (int m = 0; m < TRI_GX_NM; m++)
+        if (valid[m] && miss[m] == 0) {
+            tri_s(" ");
+            tri_s(k_tri_gx_model[m]);
+            any = 1;
+        }
+    if (!any)
+        tri_s(" DIFF");
+    tri_s("\n");
+    return 0;
+}
+
 /* ==== I: index fetch against a write after the submit ===========================================
  */
 #define TRI_DRAWS 3
@@ -2474,7 +2924,8 @@ static int tri_rp_break(struct TriangleContext* c, int video) {
 #define TRI_STEP_RAW (TRI_STEP_MC + 1)
 #define TRI_STEP_S0 (TRI_STEP_RAW + 1)
 #define TRI_STEP_GB0 (TRI_STEP_S0 + TRI_NS)
-#define TRI_STEP_I0 (TRI_STEP_GB0 + TRI_NG)
+#define TRI_STEP_GX0 (TRI_STEP_GB0 + TRI_NG)
+#define TRI_STEP_I0 (TRI_STEP_GX0 + TRI_NGX)
 #define TRI_STEP_RP (TRI_STEP_I0 + TRI_NI)
 #define TRI_STEP_RPB (TRI_STEP_RP + 1)
 #define TRI_STEPS (TRI_STEP_RPB + 1)
@@ -2490,10 +2941,12 @@ static void tri_step_name(int k) {
         tri_s(k - TRI_STEP_F0 < TRI_NFMT ? k_tri_fmt[k - TRI_STEP_F0].name : "RP");
     } else if (k < TRI_STEP_GB0)
         tri_s(g_tri_sc[k - TRI_STEP_S0].id);
-    else if (k < TRI_STEP_I0) {
+    else if (k < TRI_STEP_GX0) {
         tri_s("GB_");
         tri_u((unsigned)(k - TRI_STEP_GB0));
-    } else if (k < TRI_STEP_RP)
+    } else if (k < TRI_STEP_I0)
+        tri_s(g_tri_gx[k - TRI_STEP_GX0].id);
+    else if (k < TRI_STEP_RP)
         tri_s(g_tri_ic[k - TRI_STEP_I0].id);
     else if (k == TRI_STEP_RP)
         tri_s("RP");
@@ -2510,6 +2963,7 @@ static int triangle_run(int video, void* fb0) {
     tri_state_load(&st);
     tri_scissor_cases();
     tri_index_cases();
+    tri_gx_cases();
     g_tri_neo = sceKernelIsNeoMode();
     struct TriangleContext* c = &g_tri;
     if (!triangle_alloc(c)) {
@@ -2560,11 +3014,15 @@ static int triangle_run(int video, void* fb0) {
                 if (k == TRI_STEP_S0)
                     tri_s("### S: scissors and window offset (256 x 128)\n\n");
                 r = tri_scissor_case(c, k - TRI_STEP_S0);
-            } else if (k < TRI_STEP_I0) {
+            } else if (k < TRI_STEP_GX0) {
                 if (k == TRI_STEP_GB0)
                     tri_s("### GB: guard band and vertex window offset (viewport 64,32-192,96)"
                           "\n\n");
                 r = tri_gb_case(c, k - TRI_STEP_GB0);
+            } else if (k < TRI_STEP_I0) {
+                if (k == TRI_STEP_GX0)
+                    tri_s("### GX: guard band behaviour (256 x 128 target)\n\n");
+                r = tri_gx_case(c, k - TRI_STEP_GX0);
             } else if (k < TRI_STEP_RP) {
                 if (k == TRI_STEP_I0)
                     tri_s("### I: index fetch against a CPU write after the submit\n\n");

@@ -109,6 +109,18 @@ v_mov_b32 v19, 1.0
 exp param0 v18, v18, v18, v18
 exp pos0 v17, v17, v18, v19 done
 s_endpgm
+; ---- tri_vs_pos (vs) ----
+.long 0xbeeb03ff
+.long 0x6
+s_load_dwordx4 s[4:7], s[0:1], 0x0
+s_waitcnt lgkmcnt(0)
+v_lshlrev_b32 v1, 4, v0
+buffer_load_dwordx4 v[4:7], v1, s[4:7], 0 offen
+v_mov_b32 v8, 0
+s_waitcnt vmcnt(0)
+exp param0 v8, v8, v8, v8
+exp pos0 v4, v5, v6, v7 done
+s_endpgm
 ; ---- tri_ps_cov (ps) ----
 .long 0xbeeb03ff
 .long 0xa

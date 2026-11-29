@@ -48,6 +48,13 @@ static const uint32_t tri_vs_raw2_bin[] __attribute__((aligned(256))) = {
     0x00009800, 0x00000000, 0xDEADBEEF, 0xA2A0D206, 0x00000000,
 };
 
+#define TRI_VS_POS_RSRC1 0x00000042u /* v0-v8, s0-s7 + VCC */
+static const uint32_t tri_vs_pos_bin[] __attribute__((aligned(256))) = {
+    0xBEEB03FF, 0x00000006, 0xC0820100, 0xBF8C007F, 0x34020084, 0xE0381000, 0x80010401, 0x7E100280,
+    0xBF8C0F70, 0xF800020F, 0x08080808, 0xF80008CF, 0x07060504, 0xBF810000, 0x5362724F, 0x00726468,
+    0x00003800, 0x00000000, 0xDEADBEEF, 0xA2A0D207, 0x00000000,
+};
+
 #define TRI_PS_COV_RSRC1 0x00000082u /* v0-v11, s0-s15 + VCC */
 static const uint32_t tri_ps_cov_bin[] __attribute__((aligned(256))) = {
     0xBEEB03FF, 0x0000000A, 0xC0820100, 0xC0C40104, 0xBF8C007F, 0x7E080F02, 0x7E0A0F03, 0xD2D20006,

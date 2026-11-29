@@ -22,6 +22,8 @@ tri_vs_raw2   VS: more raw loads of the data V# (table dword 0, stride 0) at byt
               dword 8 (stride 5, idxen). Stores dword offset:1, dword soffset 3, dword idxen,
               ushort offset:1, dwordx4 (4), dwordx3 (3), 0 - 64 bytes per vertex through the store
               V# at table dword 4. User data s[0:1] the table. Position outside the clip volume.
+tri_vs_pos    VS: the clip-space position (x, y, z, w floats) of the vertex from the V# at table
+              dword 0 (stride 0) at byte offset 16 * vertex index. User data s[0:1] the table.
 tri_ps_cov    PS: marks the pixel in the coverage map (V# at table dword 0; dword 4 the map
               pitch in pixels, dword 5 the value) and exports table dwords 6..9 as MRT0 (32_ABGR).
               Inputs: PERSP_CENTER, POS_X_FLOAT (v2), POS_Y_FLOAT (v3).
@@ -126,6 +128,16 @@ SHADERS = [
         "v_mov_b32 v19, 1.0",
         "exp param0 v18, v18, v18, v18",
         "exp pos0 v17, v17, v18, v19 done",
+    ]),
+    ("tri_vs_pos", 0xA2A0D207, "vs", [
+        "s_load_dwordx4 s[4:7], s[0:1], 0x0",
+        "s_waitcnt lgkmcnt(0)",
+        "v_lshlrev_b32 v1, 4, v0",
+        "buffer_load_dwordx4 v[4:7], v1, s[4:7], 0 offen",
+        "v_mov_b32 v8, 0",
+        "s_waitcnt vmcnt(0)",
+        "exp param0 v8, v8, v8, v8",
+        "exp pos0 v4, v5, v6, v7 done",
     ]),
     ("tri_ps_cov", 0xA2A0D204, "ps", [
         "s_load_dwordx4 s[4:7], s[0:1], 0x0",
