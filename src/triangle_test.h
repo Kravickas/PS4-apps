@@ -124,6 +124,10 @@
  *            GD_*   16 px points centred 4 / 12 px right of the viewport and 4 px inside, 8 px wide
  *                   lines outside (vertical) and across (horizontal) the right edge, clip /
  *                   discard guard band (1, 1), (1, 2), (2, 2)
+ *            GE_*   the discard guard band alone: a triangle right of the viewport with clip 2 and
+ *                   discard 1 / 2 / 0.5 / 0 / NaN / +inf, one across the edge with discard 1, the
+ *                   viewport triangle with discard 0 / NaN, a line outside with discard 1 / 0.5,
+ *                   points with clip 0 or discard 0 / NaN / +inf
  *
  * After a crash or a GPU hang close the app and launch it again: the step that was running is
  * logged as CRASHED / HUNG and skipped. TRIANGLE_BUILD changes restart the run (log truncated).
@@ -132,7 +136,7 @@
  * linear image readbacks (the CPU reads GPU results). */
 #include "ps_triangle.h"
 
-#define TRIANGLE_BUILD "triangle-7"
+#define TRIANGLE_BUILD "triangle-8"
 #define TRIANGLE_TIMEOUT_US 2000000u
 #define TRIANGLE_SHOW_S 10
 #define TRIANGLE_DCB_DW 0x4000u
@@ -1794,7 +1798,7 @@ struct TriGxCase {
     uint32_t size; /* point / line width in pixels */
     float v[3][2]; /* window coordinates (shape TRI: 3 vertices, POINT: centre, LINE: 2 ends) */
 };
-#define TRI_NGX 54
+#define TRI_NGX 70
 static struct TriGxCase g_tri_gx[TRI_NGX];
 static int g_tri_ngx;
 static uint32_t tri_fu(float f) {
@@ -1967,6 +1971,63 @@ static void tri_gx_cases(void) {
         g->v[0][1] = 64.0f;
         g->v[1][0] = 230.0f;
         g->v[1][1] = 64.0f;
+    }
+    /* GE: the discard guard band on its own (clip 2 unless named). GE_T*: a triangle right of the
+       viewport (x 200..250), discard 1 / 2 / 0.5 / 0 / NaN / +inf; GE_S: a triangle across the
+       right edge (x 180..250), discard 1; GE_F*: the viewport triangle, clip 1, discard 0 / NaN;
+       GE_V*: an 8 px line at x 196, discard 1 / 0.5; GE_P*: 16 px points: centre 196 clip 0
+       discard 2, centre 128 clip 0 discard 1, centre 128 clip 1 discard 0 / NaN, centre 250 clip 1
+       discard +inf. */
+    static const uint32_t ge_t[6] = {TRI_F1, TRI_F2, 0x3F000000u, 0u, 0x7FC00000u, 0x7F800000u};
+    for (int i = 0; i < 6; i++) {
+        char id[24];
+        tri_gx_name(id, "GE_T", i, -1);
+        struct TriGxCase* g = tri_gx_add(id, TRI_GX_TRI, 0, TRI_F2, ge_t[i], TRI_F2, ge_t[i]);
+        g->v[0][0] = 200.37f;
+        g->v[0][1] = 40.37f;
+        g->v[1][0] = 250.37f;
+        g->v[1][1] = 40.37f;
+        g->v[2][0] = 225.37f;
+        g->v[2][1] = 90.37f;
+    }
+    {
+        struct TriGxCase* g = tri_gx_add("GE_S", TRI_GX_TRI, 0, TRI_F2, TRI_F1, TRI_F2, TRI_F1);
+        g->v[0][0] = 180.37f;
+        g->v[0][1] = 40.37f;
+        g->v[1][0] = 250.37f;
+        g->v[1][1] = 40.37f;
+        g->v[2][0] = 215.37f;
+        g->v[2][1] = 90.37f;
+    }
+    tri_gx_add("GE_F0", TRI_GX_FULL, 0, TRI_F1, 0u, TRI_F1, 0u);
+    tri_gx_add("GE_FNAN", TRI_GX_FULL, 0, TRI_F1, 0x7FC00000u, TRI_F1, 0x7FC00000u);
+    static const uint32_t ge_v[2] = {TRI_F1, 0x3F000000u};
+    for (int i = 0; i < 2; i++) {
+        char id[24];
+        tri_gx_name(id, "GE_V", i, -1);
+        struct TriGxCase* g = tri_gx_add(id, TRI_GX_VLINE, 0, TRI_F2, ge_v[i], TRI_F2, ge_v[i]);
+        g->size = 8;
+        g->v[0][0] = 196.0f;
+        g->v[0][1] = 40.0f;
+        g->v[1][0] = 196.0f;
+        g->v[1][1] = 90.0f;
+    }
+    static const struct {
+        int x;
+        uint32_t clip, disc;
+    } ge_p[5] = {{196, 0u, TRI_F2},
+                 {128, 0u, TRI_F1},
+                 {128, TRI_F1, 0u},
+                 {128, TRI_F1, 0x7FC00000u},
+                 {250, TRI_F1, 0x7F800000u}};
+    for (int i = 0; i < 5; i++) {
+        char id[24];
+        tri_gx_name(id, "GE_P", i, -1);
+        struct TriGxCase* g =
+            tri_gx_add(id, TRI_GX_POINT, 0, ge_p[i].clip, ge_p[i].disc, ge_p[i].clip, ge_p[i].disc);
+        g->size = 16;
+        g->v[0][0] = (float)ge_p[i].x;
+        g->v[0][1] = 64.0f;
     }
 }
 
