@@ -37,9 +37,10 @@ SHORT AND FULL RUNS (from round 133)
     == S       the checks every run starts with
     == NEW     the probes whose PS4 result is not known yet: every run
     == LEGACY n  every other section, unchanged since round n: only in a full run
-    == SWEEP   round 135, only in a short run: the LEGACY probes whose PS4 result differs between
-               SDK 5.50 and 10.00 (FR15, FR16, FR21, FR24, FR28, FR32; PG4, PC1), with their own
-               IDs and lines, so that a short run over the chain names the SDK each changes at
+    == SWEEP   round 135 only (short run): the LEGACY probes whose PS4 result differs between
+               SDK 5.50 and 10.00. Gone from round 136: the switches are measured (7.00, 10.00).
+    == NEW (pool)  round 136: the NEW probes that need the pool. In a short run right after NEW, in a
+               full run after the LEGACY part (BP0 there expects a pool that was never expanded)
     MODE short | full  which of the two the run was
   A run is full when a file named dmem_full lies next to the results (/data or /temp0), or when
   the build asks for it (DMEM_FULL_DEFAULT in the source: set for a build whose legacy part the

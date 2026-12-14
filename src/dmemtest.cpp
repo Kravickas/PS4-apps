@@ -6062,7 +6062,7 @@ static void run_mf25() {
 }
 
 // ---- coverage batch 6 (analysis/COVERAGE.md): MemoryManager edges -------------------------------
-// PC1 (a function of its own from round 135: run_cov6 and the short run's run_sweep call it)
+// PC1 (a function of its own from round 135: run_cov6 calls it; so did round 135's SWEEP part)
 static void pc1_probe() {
     // PC1: pool commit with write-only protection (2): prot read back
     Line l = head("PC1", "pool commit prot 2: code, qprot");
@@ -10147,7 +10147,7 @@ static int fw_use_budget(void** maps, uint64_t* lens, int cap) {
 }
 
 // FR13-FR18: one of the six orders (see run_fw_tl_tf). A function of its own from round 135: the
-// short run calls it for the orders whose result changes above SDK 5.50 (run_sweep).
+// short run of round 135 called it for the orders whose result changes above SDK 5.50.
 static void fr3_probe(int t) {
     static const char* const ids3[6] = {"FR13", "FR14", "FR15", "FR16", "FR17", "FR18"};
     static const char* const names3[6] = {"noacc 3 sites, order L M R", "noacc 3 sites, order R M L",
@@ -10185,7 +10185,7 @@ static void fr3_probe(int t) {
 }
 
 // FR21-FR33: the cases and the probe (see run_fw_tl_tf for what each line separates). At file
-// scope from round 135: the short run calls the probe for single cases (run_sweep).
+// scope from round 135: that round's short run called the probe for single cases.
 struct FrCase {
     const char* id;
     const char* name;
@@ -12458,7 +12458,7 @@ static void xv_vq(Line& l, uint64_t at, int32_t flags, uint64_t own) {
     }
 }
 
-// PG4 (a function of its own from round 135: run_xv and the short run's run_sweep call it)
+// PG4 (a function of its own from round 135: run_xv calls it; so did round 135's SWEEP part)
 static void pg4_probe() {
     // fpPS4 sys_query_memory_protection below SDK 10.00: the whole map entry (the reservation)
     say("PG4 starting");
@@ -13284,8 +13284,14 @@ static bool g_full = DMEM_FULL_DEFAULT != 0;
 //   FR35  B, C (C belongs with B), A (alone), then C renamed, then A-B renamed: A and B do not
 //         merge; does B still merge with C, the area after the range? (Up to 5.50 the walk has
 //         stopped by then; at 12.00 it has not.)
+static void run_new_fn();
+static void run_new_fl();
+static void run_new_nm();
 static void run_new() {
     say("== NEW  probes whose PS4 result is not known yet");
+    run_new_fn();
+    run_new_fl();
+    run_new_nm();
     {
         Line l = head("FR34", "noacc: M, R, then L under M's name; then rename all");
         void* a = 0;
@@ -13336,6 +13342,232 @@ static void run_new() {
             l.end();
         }
     }
+}
+
+// ---- round 136: find-next and type lookups at an allocation's end -----------------------------
+// Q12 (find-next at A's end, a hole after A) returns A on the PS4, Q13 (one page further) returns
+// the allocation after the hole; Q20 against Q26, Q27, Q33, Q34 differ only by what was done
+// before. These say whether the boundary case depends on the lookup the call made before it (the
+// direct memory map is a splay tree in shadPS4, as in the kernel), and what the other calls that
+// look up one address do there.
+static void fn_query(Line& l, long at, int32_t flags, long ref) {
+    DmemInfo q;
+    my_memset(&q, 0, sizeof(q));
+    const int32_t r = sceKernelDirectMemoryQuery(at, flags, &q, sizeof(q));
+    l.c(code(r));
+    if (r == 0)
+        l.c(':').shex((long long)(q.start - (uint64_t)ref)).c('-').shex((long long)(q.end - (uint64_t)ref)).c(
+            ',').dec(q.mtype);
+}
+static void fn_type(Line& l, long at, long ref) {
+    int32_t t = -1;
+    long st = 0, en = 0;
+    const int32_t r = sceKernelGetDirectMemoryType(at, &t, &st, &en);
+    l.c(code(r));
+    if (r == 0)
+        l.c(':').shex((long long)(st - ref)).c('-').shex((long long)(en - ref)).c(',').dec(t);
+}
+static void run_new_fn() {
+    {
+        // [A t3][B t0][hole][D t3]: A and B touch and do not merge (other types). Offsets
+        // relative to A.
+        const int t[4] = {3, 0, -1, 3};
+        long blk[4];
+        const long c = build(4, t, blk, PG);
+        Line l = head("FN1", "A|B touching: at B start q1 q0 type | at A end-4000 q0");
+        if (c < 0) {
+            l.s("SKIP layout");
+        } else {
+            const long b = c + (long)(4 * PG);
+            fn_query(l, b, 1, c);
+            l.c(' ');
+            fn_query(l, b, 0, c);
+            l.c(' ');
+            fn_type(l, b, c);
+            l.s(" | ");
+            fn_query(l, b - (long)PG, 0, c);
+            for (int i = 0; i < 4; i++)
+                release_all(blk[i], 4);
+        }
+        l.end();
+    }
+    {
+        // [A t3][hole][B t3][wall t0]: the other calls at A's end (the hole's start)
+        const int t[4] = {3, -1, 3, 0};
+        long blk[4];
+        const long c = build(4, t, blk, PG);
+        Line l = head("FN2", "A end (hole start): q0 q1 type chk | A last page kept");
+        if (c < 0) {
+            l.s("SKIP layout");
+        } else {
+            const long e = c + (long)(4 * PG);
+            fn_query(l, e, 0, c);
+            l.c(' ');
+            fn_query(l, e, 1, c);
+            l.c(' ');
+            fn_type(l, e, c);
+            l.c(' ').c(code(sceKernelCheckedReleaseDirectMemory(e, PG)));
+            l.s(" | ").c(allocated((uint64_t)(e - (long)PG)) ? 'y' : 'n');
+            for (int i = 0; i < 4; i++)
+                release_all(blk[i], 4);
+        }
+        l.end();
+    }
+    {
+        // FN3: the same find-next at A's end, each time right after a lookup somewhere else
+        const int t[4] = {3, -1, 3, 0};
+        long blk[4];
+        const long c = build(4, t, blk, PG);
+        Line l = head("FN3", "q1 at A end after q0 at: A | B | wall | A end-4000 | hole+4000");
+        if (c < 0) {
+            l.s("SKIP layout");
+        } else {
+            const long e = c + (long)(4 * PG);
+            const long before[5] = {c, blk[2], blk[3], e - (long)PG, e + (long)PG};
+            for (int k = 0; k < 5; k++) {
+                DmemInfo q;
+                my_memset(&q, 0, sizeof(q));
+                const int32_t r0 = sceKernelDirectMemoryQuery(before[k], 0, &q, sizeof(q));
+                (void)r0;
+                if (k)
+                    l.c(' ');
+                fn_query(l, e, 1, c);
+            }
+            for (int i = 0; i < 4; i++)
+                release_all(blk[i], 4);
+        }
+        l.end();
+    }
+    {
+        // FN4: the same, after the layout was made in another order (B, wall, then A last)
+        long blk[4] = {-1, -1, -1, -1};
+        int32_t r = 0;
+        const long g = alloc_al(0, g_dmem, 16 + 2, PG, 3, &r);
+        Line l = head("FN4", "A made last: q1 at A end | q0 at A end | type at A end");
+        if (g < 0) {
+            l.s("SKIP alloc");
+        } else {
+            HF(sceKernelReleaseDirectMemory(g, (16 + 2) * PG));
+            const long c = g + (long)PG;
+            blk[2] = alloc_in(c + 8 * PG, c + 12 * PG, 4, 3, &r);
+            blk[3] = alloc_in(c + 12 * PG, c + 16 * PG, 4, 0, &r);
+            blk[0] = alloc_in(c, c + 4 * PG, 4, 3, &r);
+            if (blk[0] != c || blk[2] != c + (long)(8 * PG) || blk[3] != c + (long)(12 * PG)) {
+                l.s("SKIP layout");
+            } else {
+                const long e = c + (long)(4 * PG);
+                fn_query(l, e, 1, c);
+                l.s(" | ");
+                fn_query(l, e, 0, c);
+                l.s(" | ");
+                fn_type(l, e, c);
+            }
+            for (int i = 0; i < 4; i++)
+                release_all(blk[i], 4);
+        }
+        l.end();
+    }
+}
+
+// ---- round 136: flexible memory size steps (FL1, FL3, FL5, FL6) -----------------------------
+// libkernel's sceKernelAvailableFlexibleMemorySize (12.02, 0x19070) reads a value v from the
+// kernel and returns AlignDown(max(v, 1M) - 1M, 1M). How far v is from a MiB boundary is not
+// known: 16K pages are mapped one at a time until the size drops. k is the number of the map
+// that dropped it; v mod 1M is then in [(k-1)*16K, k*16K) before the first map. Then the same
+// after 1M, and after 1M+48K, were mapped first.
+static void fl7_count(Line& l, uint64_t first) {
+    static void* maps[80];
+    void* f = 0;
+    if (first && sceKernelMapFlexibleMemory(&f, first, 0x3, 0) != 0) {
+        l.s("x");
+        return;
+    }
+    if (f)
+        *(volatile uint32_t*)f = 1;
+    size_t a0 = 0;
+    HF(sceKernelAvailableFlexibleMemorySize(&a0));
+    l.hex((uint64_t)a0).c(':');
+    int n = 0, k = 0;
+    size_t a1 = a0;
+    for (; n < 80; n++) {
+        maps[n] = 0;
+        if (sceKernelMapFlexibleMemory(&maps[n], PG, 0x3, 0) != 0)
+            break;
+        *(volatile uint32_t*)maps[n] = 1;
+        HF(sceKernelAvailableFlexibleMemorySize(&a1));
+        if (a1 != a0) {
+            k = n + 1;
+            n++;
+            break;
+        }
+    }
+    l.dec(k).c(':').hex((uint64_t)(a0 - a1));
+    for (int i = 0; i < n; i++)
+        if (maps[i])
+            HF(sceKernelMunmap(maps[i], PG));
+    if (f)
+        HF(sceKernelMunmap(f, first));
+}
+static void run_new_fl() {
+    Line l = head("FL7", "16K maps until avail drops: avail:k:drop | after 1M | after 1M+48K");
+    fl7_count(l, 0);
+    l.s(" | ");
+    fl7_count(l, 0x100000);
+    l.s(" | ");
+    fl7_count(l, 0x10C000);
+    unk(l).end();
+}
+
+// ---- round 136: named flexible mapping with a null name: is the mapping left? ---------------
+// libkernel (12.02, 0x182c0) maps first and names after: a name the naming call refuses returns
+// its error with the mapping in place and the address written. NM2 measured the code only.
+static void run_new_nm() {
+    void* m = 0;
+    Line l = head("NM9", "named flex, null name: code, addr written, mapped there");
+#pragma push_macro("sceKernelMapNamedFlexibleMemory")
+#undef sceKernelMapNamedFlexibleMemory
+    const int32_t r = sceKernelMapNamedFlexibleMemory(&m, PG, 0x3, 0, nullptr);
+#pragma pop_macro("sceKernelMapNamedFlexibleMemory")
+    l.c(code(r)).c(' ').c(m ? 'y' : 'n').c(' ');
+    l.c(m && mapped(m, nullptr) ? 'M' : '.');
+    if (m && mapped(m, nullptr))
+        HF(sceKernelMunmap(m, PG));
+    unk(l).end();
+}
+
+// ---- round 136: pool reservations of 1G and more ----------------------------------------------
+// Every reservation from 2M to 512M takes one block (P73, P81, P82, BP2, P42); a 15G reservation
+// with 9 blocks available is ENOMEM (NU11). The cost of a reservation of 1G and more is not known.
+// Runs after the LEGACY part in a full run (BP0 there expects a pool that was never expanded).
+static void run_new_pool() {
+    say("== NEW (pool)  probes whose PS4 result is not known yet");
+    uint64_t px = 0;
+    {
+        const PS a = ps();
+        const int32_t r = sceKernelMemoryPoolExpand(0, g_dmem, 32 * 0x10000, 0x10000, &px);
+        Line l = head("PA0", "expand 32 blocks: code, delta");
+        l.c(code(r)).c(':');
+        d4(l, a, ps()).end();
+    }
+    static const uint64_t mb = 0x100000;
+    static const uint64_t sizes[] = {1024 * mb - 2 * mb, 1024 * mb, 1024 * mb + 2 * mb,
+                                     2048 * mb, 4096 * mb, 8192 * mb};
+    Line l = head("PA1", "reserve 1G-2M,1G,1G+2M,2G,4G,8G | munmap: code:delta|delta");
+    for (uint64_t sz : sizes) {
+        void* v = 0;
+        const PS a = ps();
+        const int32_t r = sceKernelMemoryPoolReserve(0, sz, 0, 0, &v);
+        l.c(code(r)).c(':');
+        d4(l, a, ps());
+        if (r == 0) {
+            const PS b = ps();
+            HF(sceKernelMunmap(v, sz));
+            l.c('|');
+            d4(l, b, ps());
+        }
+        l.c(' ');
+    }
+    unk(l).end();
 }
 
 // PX6, PX7 (round 131). PX4 on the PS4 (round 130, SDK 5.50 and 12.00): the name of a POSIX mmap
@@ -13404,23 +13636,125 @@ static void nx_px7() {
     px_bad_rbp("PX7", "POSIX mmap, rbp at a reserved page:", (uint64_t)rv);
     HF(sceKernelMunmap(rv, PG));
 }
-static const int g_null_cases = 11;
+// Round 136: a name pointer that is not null but cannot be read. The PS4's libkernel (12.02) gives
+// the name to the kernel without reading it (0x182c0, 0x18400, 0x18540, 0x18290), so the PS4
+// should return an error and go on; an emulator that reads the string itself may end the app.
+// Result: code, then for the mapping calls whether the address was written and is mapped there.
+// The raw calls: the result wrappers read the name of a mapping that succeeded.
+#pragma push_macro("sceKernelMapNamedFlexibleMemory")
+#pragma push_macro("sceKernelMapNamedDirectMemory")
+#pragma push_macro("sceKernelSetVirtualRangeName")
+#undef sceKernelMapNamedFlexibleMemory
+#undef sceKernelMapNamedDirectMemory
+#undef sceKernelSetVirtualRangeName
+static void nn_left(Line& l, void* m, uint64_t len) {
+    l.c(' ').c(m ? 'y' : 'n').c(m && mapped(m, nullptr) ? 'M' : '.');
+    if (m && mapped(m, nullptr))
+        HF(sceKernelMunmap(m, len));
+}
+// a page that cannot be read: a reserved page (no access)
+static void* nn_noacc() {
+    void* rv = 0;
+    return sceKernelReserveVirtualRange(&rv, PG, 0, 0) == 0 ? rv : nullptr;
+}
+static void nx_nn1() {
+    Line l = head("NN1", "named flex, name at 1000 (unmapped):");
+    void* m = 0;
+    l.c(code(sceKernelMapNamedFlexibleMemory(&m, PG, 0x3, 0, (const char*)0x1000)));
+    nn_left(l, m, PG);
+    unk(l).end();
+}
+static void nx_nn2() {
+    Line l = head("NN2", "named flex, name on a no-access page:");
+    void* bad = nn_noacc();
+    if (!bad)
+        return l.s("SKIP reserve").end();
+    void* m = 0;
+    l.c(code(sceKernelMapNamedFlexibleMemory(&m, PG, 0x3, 0, (const char*)bad)));
+    nn_left(l, m, PG);
+    HF(sceKernelMunmap(bad, PG));
+    unk(l).end();
+}
+static void nx_nn3() {
+    // "ab" in the last two bytes of a readable page, the page after it reserved: no terminator
+    // before the unreadable page
+    Line l = head("NN3", "named flex, name 'ab' running into a no-access page:");
+    void* rv = 0;
+    if (sceKernelReserveVirtualRange(&rv, 2 * PG, 0, 0) != 0)
+        return l.s("SKIP reserve").end();
+    void* p0 = rv;
+    if (sceKernelMapFlexibleMemory(&p0, PG, 0x3, 0x10) != 0 || p0 != rv) {
+        HF(sceKernelMunmap(rv, 2 * PG));
+        return l.s("SKIP map").end();
+    }
+    char* nm = (char*)rv + PG - 2;
+    nm[0] = 'a';
+    nm[1] = 'b';
+    void* m = 0;
+    l.c(code(sceKernelMapNamedFlexibleMemory(&m, PG, 0x3, 0, nm)));
+    nn_left(l, m, PG);
+    HF(sceKernelMunmap(rv, 2 * PG));
+    unk(l).end();
+}
+static void nx_nn4() {
+    Line l = head("NN4", "set name, name at 1000 | on a no-access page:");
+    void* f = 0;
+    if (sceKernelMapFlexibleMemory(&f, PG, 0x3, 0) != 0)
+        return l.s("SKIP map").end();
+    l.c(code(sceKernelSetVirtualRangeName(f, PG, (const char*)0x1000))).c(' ');
+    void* bad = nn_noacc();
+    if (bad) {
+        l.c(code(sceKernelSetVirtualRangeName(f, PG, (const char*)bad)));
+        HF(sceKernelMunmap(bad, PG));
+    } else {
+        l.c('-');
+    }
+    HF(sceKernelMunmap(f, PG));
+    unk(l).end();
+}
+static void nx_nn5() {
+    Line l = head("NN5", "named direct, name at 1000:");
+    int32_t r = 0;
+    const long pa = alloc(1, 3, &r);
+    if (pa < 0)
+        return l.s("SKIP alloc").end();
+    void* m = 0;
+    l.c(code(sceKernelMapNamedDirectMemory(&m, PG, 0x3, 0, pa, PG, (const char*)0x1000)));
+    nn_left(l, m, PG);
+    release_all(pa, 1);
+    unk(l).end();
+}
+static void nx_nn6() {
+    Line l = head("NN6", "named system flex, name at 1000:");
+    void* m = 0;
+    l.c(code(sceKernelMapNamedSystemFlexibleMemory(&m, PG, 0x3, 0, (const char*)0x1000)));
+    nn_left(l, m, PG);
+    unk(l).end();
+}
+#pragma pop_macro("sceKernelSetVirtualRangeName")
+#pragma pop_macro("sceKernelMapNamedDirectMemory")
+#pragma pop_macro("sceKernelMapNamedFlexibleMemory")
+static const int g_null_cases = 17;
 // State values: k (0..g_null_cases) = case k is next, written before case k-1 is called, so a state
 // of k with k >= 1 after the app ended names case k-1; g_null_done = all ran to the end. Before
 // round 127 the state after the last case was g_null_cases either way, so a last case that ended
 // the app (CF2 on the PS4, round 126) was not recorded.
 static const int g_null_done = g_null_cases + 1;
-static const char* const g_null_ids[g_null_cases] = {"E18", "RV8", "PE2", "PB8", "PB7",
-                                                     "BM5", "QP2", "CF2", "PX4", "PX6", "PX7"};
+static const char* const g_null_ids[g_null_cases] = {
+    "E18", "RV8", "PE2", "PB8", "PB7", "BM5", "QP2", "CF2", "PX4",
+    "PX6", "PX7", "NN1", "NN2", "NN3", "NN4", "NN5", "NN6"};
 // Which of them this build runs. Known (PS4, rounds 130 and 131, SDK 12.00; E18 to PX4 also at
-// 5.50): E18, RV8, CF2 end the app; PE2 o d=1; PB8 F; PB7 o; BM5 F; QP2 o; PX4 the name is the
-// made-up frame's word; PX6, PX7 "(NoName)eboot.bin". This build: PX4, PX6, PX7, for shadPS4's
-// new POSIX mmap name and for PX6, PX7 at SDK 5.50 on the PS4. None of them ends the app there.
-static const bool g_null_run[g_null_cases] = {false, false, false, false, false, false,
-                                              false, false, true,  true,  true};
+// 5.50; PX4, PX6, PX7 at 5.50, 9.50 and 12.00): E18, RV8, CF2 end the app; PE2 o d=1; PB8 F;
+// PB7 o; BM5 F; QP2 o; PX4 the name is the made-up frame's word; PX6, PX7 "(NoName)" and the
+// executable's file name. This build (136): PE2, PB8, BM5 for shadPS4 (not run since the port to
+// upstream main), PX4, PX6, PX7, and NN1-NN6 (new). None of the known ones ends the app on the PS4.
+static const bool g_null_run[g_null_cases] = {false, false, true, true, false, true,
+                                              false, false, true, true, true,  true,
+                                              true,  true,  true, true, true};
 static void run_null_last() {
-    static void (*const cases[g_null_cases])() = {nx_e18, nx_rv8, nx_pe2, nx_pb4, nx_pb7,
-                                                   nx_bm1, nx_qp2, nx_cf2, nx_px4, nx_px6, nx_px7};
+    static void (*const cases[g_null_cases])() = {
+        nx_e18, nx_rv8, nx_pe2, nx_pb4, nx_pb7, nx_bm1, nx_qp2, nx_cf2, nx_px4,
+        nx_px6, nx_px7, nx_nn1, nx_nn2, nx_nn3, nx_nn4, nx_nn5, nx_nn6};
     const char* const* ids = g_null_ids;
     const int n = g_null_cases;
     int next = null_state_read();
@@ -13542,36 +13876,25 @@ static void section_resume_mark() {
 // True when the section is to run: it is not one a resumed run leaves out.
 static bool section_begin(const char* name) {
     const int idx = g_section_idx++;
-    if (idx <= g_resume_after)
+    if (idx <= g_resume_after) {
+        // B11 (in run_b) turned dmem aliasing on in the process that ended; this one starts
+        // without it, so the second-mapping probes after it would see EBUSY (round 136)
+        static const char b[] = "run_b";
+        bool is_b = true;
+        for (int k = 0; k < (int)sizeof(b); k++)
+            if (name[k] != b[k]) {
+                is_b = false;
+                break;
+            }
+        if (is_b) {
+            const int32_t r = sceKernelEnableDmemAliasing();
+            (void)r;
+        }
         return false;
+    }
     section_resume_mark();
     section_state_write(idx, name);
     return true;
-}
-
-// Round 135, short run only: the probes of the LEGACY part whose PS4 result is one thing at SDK 5.50
-// and another at 10.00 (the PS4's full runs of rounds 131 and 134), so that a short run over the SDK
-// versions between them names the version each changes at. The same probes, IDs and lines as in the
-// LEGACY part; a full run has them there and does not run this.
-//   FR15, FR16, FR21, FR24, FR28, FR32  the rename walk of sceKernelSetVirtualRangeName (with FR34,
-//         FR35 of the NEW part): version not measured
-//   PG4, PC1  sceKernelQueryMemoryProtection on pool memory, range and protection: 10.00 by the first
-//         sweep (analysis/VERIFY.md); every other line that differs between 5.50 and 10.00 is this
-//         call again (PG1, MPR1, EX5, PB2, PB3, CV40-CV94 and the SB lines)
-// PG4 goes first of the two: it gives the pool the blocks PC1 commits from (in a full run earlier
-// sections have).
-static void run_sweep() {
-    say("== SWEEP  the LEGACY probes that differ between SDK 5.50 and 10.00 on the PS4 (short run only)");
-    fr3_probe(2);
-    fr3_probe(3);
-    for (const FrCase& fc : g_fr2) {
-        const char* const id = fc.id;
-        const int num = (id[2] - '0') * 10 + (id[3] - '0');
-        if (num == 21 || num == 24 || num == 28 || num == 32)
-            fr_case_probe(fc);
-    }
-    pg4_probe();
-    pc1_probe();
 }
 
 #define SECTION(fn)                                                                                \
@@ -13663,7 +13986,7 @@ int main(void) {
     }
     say("===== DMEM RELEASE TEST =====");
     // The round of the test: two results files compare only when this line is the same.
-    say("ROUND 135");
+    say("ROUND 136");
     {
         // a full run: asked for by the build, or by a file named dmem_full next to the results
         char full_path[64];
@@ -13699,8 +14022,8 @@ int main(void) {
         SECTION(run_new);
     }
     if (!g_full && sanity_ok) {
-        g_section = "sweep";
-        SECTION(run_sweep);
+        g_section = "newpool";
+        SECTION(run_new_pool);
     }
     if (g_full && sanity_ok) {
         // a run resumed in the NEW part writes again from here on
@@ -13812,6 +14135,8 @@ int main(void) {
         SECTION(run_r128);
         g_section = "xr";
         SECTION(run_xr);
+        g_section = "newpool";
+        SECTION(run_new_pool);
     }
     section_resume_mark();
     // the cross-check scratch file, kept open until here (not part of UL1's list)

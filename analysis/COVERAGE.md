@@ -925,6 +925,93 @@ Check when the results are in: the SWEEP lines at 5.50 and below must equal anal
 The probes added after the first sweep of 1.00-9.50 have not run at 6.00-9.50 apart from these:
 a full run shows them all.
 
+## Round 135 results (PS4 short run, 19 SDKs; the fork with batch 7 beside it)
+
+- The rename walk changes at SDK 7.00: FR15, FR16, FR21, FR24, FR28, FR32, FR34, FR35 are the 5.50
+  way at 6.00 and 6.50 and the 12.00 way at 7.00, 7.50, 8.00, 8.50, 9.00, 9.50 (and 10.00, 12.00).
+  All eight at the same version. PR 5781's code has 7.00 too.
+- sceKernelQueryMemoryProtection on pool memory (PG4, PC1): the old way up to 9.50, so 10.00, as
+  the first sweep said.
+- Control: the SWEEP lines at the 11 SDKs of analysis/ps4_ref are the reference's lines, so
+  running these probes alone did not change them.
+- PX6, PX7 at 9.50: "(NoName)eboot_0x09508001.bin".
+- The fork with batch 7: the same as the PS4 at 1.00-6.50, the eight probes differ at 7.00-9.50
+  (it had the change at 12.00). Batch 8 moves it to 7.00.
+The PS4's files are in analysis/ps4_new_r135.
+
+## SDK checks on upstream main (15b53eb8, the merged PR 5781) against the measured table
+
+Agree: 1.70 (direct, address 0), 2.00 (direct mappings merge), 2.50 (MapDirectMemory through
+MapDirectMemory2, not with MAP_STACK), 3.00 (0xFC00000000, protection bits 0x100+), 3.50 (ENOMEM),
+5.50 (threshold of the caller comparison), 7.00 (rename walk).
+Fixed in shadps4_main_sdk_fixes.zip (3 files on 15b53eb8; not built, not run):
+- kernel.cpp QueryProtection: FW_100 -> FW_1000 (PG4, PC1 at 9.50 and 10.00);
+- ReserveVirtualRange, MapNamedFlexibleMemory: fixed with address 0 accepted below 1.70 (FW1, BT1,
+  BT3, NM6);
+- MapDirectMemory below 2.50: length 0 EINVAL (E15); execute EACCES, in the dmem device's mmap
+  (EX2, BT6).
+Not fixed there, and why:
+- vm_map.cpp CanMerge, the caller comparison below 5.50: the PS4 merges a renamed pair from two
+  call sites when the right one was made right after the left one (FW9, FR3 at 1.00-5.05); main
+  does not. The rule is known as measured behaviour (the fork's merge_object model), the kernel's
+  mechanism is not; and why main does not merge FW10, FR4 at 12.00 is not traced.
+- fixed direct mapping over a pool reservation below 2.50 (U11, X4 ENOMEM; W4): not traced in
+  main's map code.
+- the system library area for direct mappings (LA1, LA2, VQ17, K1b, K1c): measured for calls by
+  the application only; main's linker maps the GnmDriver area inside it through the same call,
+  and what a system module's call gets on the PS4 is not measured.
+
+## Porting to upstream main (the fork's base is gone: PR 5781 replaced the memory manager)
+
+Main 06bff4f2 (PR 5793, the SDK check fixes, merged). The fork's changes do not apply: they are
+ported rule by rule.
+- Port batch 1 (run on shadPS4, round 135 full, SDK 1.00 and 12.00): restarts 11 -> 5; SY1, T13,
+  J1, XC4, U12, NM2 no longer end the app. 738 of 983 lines the same at 12.00, 731 at 1.00.
+  Left: run_p7 (after P74), run_z at 12.00 / run_t at 1.00 (after T18), run_cov6 (after PC1,
+  MFT1 next), run_cov4 and run_last (pool batch move, unimplemented).
+  PE2, PB8, BM5 are not in the run (round 135 runs PX4, PX6, PX7 after DONE only).
+- Port batch 2 (not run): pool commit/decommit argument rules (BT18-BT21, X2, Y3, NU10), batch
+  flags (BT26, BT27), MapDirectMemory2 flags (BT5; libkernel 0x19370 rejects 0x1f000000),
+  PoolReserve alignment (BT17), DirectMemoryQuery flags (BT25).
+- sceKernelAvailableFlexibleMemorySize: libkernel (0x19070) reads a sysctl value v and returns
+  AlignDown(max(v, 1 MiB) - 1 MiB, 1 MiB). The fork's AlignUp(available, 1 MiB) gives the measured
+  FL lines but is not this formula; v's offset from a MiB boundary is not measured (FL5, FL6 only
+  bound it to 64 KiB or more). Needs a probe mapping 16 KiB at a time until the size drops.
+- After a restart sceKernelEnableDmemAliasing (B11) is lost: second-mapping lines after the first
+  restart are not judged (NM1's EBUSY on main is this). The test should enable it again.
+
+## Round 135 results: SDK 6.00-9.50 (PS4 short run) and the port to upstream main
+
+- The rename walk changes at SDK 7.00 (6.50 old, 7.00 new; all eight probes). PR 5781 has 7.00.
+- sceKernelQueryMemoryProtection on pool memory: old way up to 9.50, new from 10.00.
+- Upstream main (PR 5781 merged, then 5793 with FW_1000 and the SDK 1.70 / 2.50 checks) is the
+  base from now on; the fork's batches 5-8 are ported rule by rule (shadps4_main_port*.zip).
+
+## Round 136
+
+NEW part (short run; a full run has it before the LEGACY part, the pool probes after it):
+- FN1-FN4: find-next, exact query, type lookup and checked release at an allocation's end, with
+  a touching allocation of another type (FN1), with a hole after (FN2), after a lookup somewhere
+  else first (FN3: does the result depend on the lookup before it?) and with the layout made in
+  another order (FN4). Q12 against Q13, and Q20 against Q26/Q27/Q33/Q34, are the reason.
+- FL7: 16K flexible maps one at a time until the available size drops, from three starting points.
+  With libkernel's formula (0x19070) this gives how far the kernel's value is from a MiB boundary.
+- NM9: named flexible mapping with a null name: code, whether the address was written, whether
+  the page stays mapped (libkernel 0x182c0 maps first, names after).
+- PA0, PA1 (NEW (pool)): pool reservations of 1G-2M, 1G, 1G+2M, 2G, 4G, 8G: code and counter deltas
+  for the reservation and its munmap. Up to 512M a reservation takes one block; NU11 (15G with 9
+  blocks: ENOMEM) says the cost grows somewhere above.
+After DONE (may end the app):
+- NN1-NN6: a name pointer that is not null but cannot be read (address 1000, a no-access page,
+  "ab" running into a no-access page) for the named flexible, direct and system flexible mappings
+  and for sceKernelSetVirtualRangeName. libkernel passes the pointer to the kernel unread.
+- PE2, PB8, BM5 run again (for upstream main with the port batches).
+Also:
+- A resumed run turns dmem aliasing on again when B11 ran in the process that ended, so the
+  second-mapping lines after a restart (FW3, SF7, DT2, CV0, NM1) are judged again.
+- The SWEEP part of round 135 is gone; its probes stay in the LEGACY part.
+- The legacy part is unchanged (DMEM_LEGACY_ROUND stays 131): the PS4 runs round 136 short.
+
 ## Null-pointer cases
 
 From round 117 every case that passes a null pointer the function writes through (or reads) runs after
