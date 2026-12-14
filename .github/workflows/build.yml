@@ -18,15 +18,19 @@ jobs:
           sudo apt-get install -y make curl libicu-dev clang lld
 
       - name: Install libssl1.1 (PkgTool.Core is .NET Core 3.1 and needs libssl1.1)
+        # Fixed version (the last focal build in the public pool), tried on two hosts. The step
+        # fails here when libssl.so.1.1 is not installed, instead of PkgTool.Core failing later.
         run: |
-          base="http://security.ubuntu.com/ubuntu/pool/main/o/openssl/"
-          ver="$(curl -s "$base" \
-            | grep -oE 'libssl1\.1_1\.1\.1f-[0-9a-z.~+]+_amd64\.deb' \
-            | sed -E 's/^libssl1\.1_(.*)_amd64\.deb$/\1/' \
-            | sort -V | tail -1)"
-          echo "libssl1.1 version: $ver"
-          curl -sSL -o libssl1.1.deb "${base}libssl1.1_${ver}_amd64.deb"
-          sudo dpkg -i libssl1.1.deb || sudo apt-get install -f -y
+          deb="libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb"
+          for host in http://archive.ubuntu.com http://security.ubuntu.com; do
+            if curl -fsSL --retry 3 -o "$deb" "$host/ubuntu/pool/main/o/openssl/$deb"; then
+              echo "downloaded $deb from $host"
+              break
+            fi
+          done
+          test -s "$deb"
+          sudo dpkg -i "$deb"
+          ldconfig -p | grep -F 'libssl.so.1.1'
 
       - name: Point PkgTool.Core at the installed ICU
         # PkgTool.Core is .NET Core 3.1, which does not look for an ICU as new as the one installed
