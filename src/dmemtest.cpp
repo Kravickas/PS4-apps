@@ -13537,8 +13537,48 @@ static void run_new_nm() {
 
 // ---- round 136: pool reservations of 1G and more ----------------------------------------------
 // Every reservation from 2M to 512M takes one block (P73, P81, P82, BP2, P42); a 15G reservation
-// with 9 blocks available is ENOMEM (NU11). The cost of a reservation of 1G and more is not known.
+// with 9 blocks available is ENOMEM (NU11). PS4 (round 136, every SDK): PA0 o:32/0/0/0, PA1 takes
+// 1,1,2,2,4,8 blocks and munmap gives them back. PA1 did not log its addresses, so it does not
+// tell a cost by size (one block per started 1G of length) from a cost by address (one block per
+// 1G-aligned region the reservation touches).
+// PA2 (round 137): reservations at fixed offsets from a 1G-aligned base B. By size every case takes
+// 1; by address the two that cross B+1G take 2.
+//   a  B, 1G           b  B+2M, 1G (crosses)      c  B+1G-2M, 4M (crosses)
+//   d  B+1G-2M, 2M     e  B+2M, 1G-2M
+// Result: the base's offset in 1G (0 when the aligned reserve worked), then per case
+// code:delta|delta as in PA1.
 // Runs after the LEGACY part in a full run (BP0 there expects a pool that was never expanded).
+static void run_new_pa2() {
+    static const uint64_t mb = 0x100000;
+    static const uint64_t gb = 1024 * mb;
+    Line l = head("PA2", "fixed: base%1G | B,1G B+2M,1G B+1G-2M,4M B+1G-2M,2M B+2M,1G-2M");
+    void* base = 0;
+    const int32_t rb = sceKernelMemoryPoolReserve(0, 3 * gb, gb, 0, &base);
+    if (rb != 0) {
+        l.s("SKIP base ").c(code(rb));
+        return l.end();
+    }
+    HF(sceKernelMunmap(base, 3 * gb));
+    const uint64_t b = (uint64_t)base;
+    l.hex(b & (gb - 1)).s(" |");
+    static const uint64_t cases[][2] = {
+        {0, gb}, {2 * mb, gb}, {gb - 2 * mb, 4 * mb}, {gb - 2 * mb, 2 * mb}, {2 * mb, gb - 2 * mb}};
+    for (const auto& c : cases) {
+        void* v = (void*)(b + c[0]);
+        const PS a = ps();
+        const int32_t r = sceKernelMemoryPoolReserve(v, c[1], 0, 0x10, &v);
+        l.c(' ').c(code(r)).c(':');
+        d4(l, a, ps());
+        if (r == 0) {
+            const PS d = ps();
+            HF(sceKernelMunmap(v, c[1]));
+            l.c('|');
+            d4(l, d, ps());
+        }
+    }
+    unk(l).end();
+}
+
 static void run_new_pool() {
     say("== NEW (pool)  probes whose PS4 result is not known yet");
     uint64_t px = 0;
@@ -13568,6 +13608,7 @@ static void run_new_pool() {
         l.c(' ');
     }
     unk(l).end();
+    run_new_pa2();
 }
 
 // PX6, PX7 (round 131). PX4 on the PS4 (round 130, SDK 5.50 and 12.00): the name of a POSIX mmap
@@ -13986,7 +14027,7 @@ int main(void) {
     }
     say("===== DMEM RELEASE TEST =====");
     // The round of the test: two results files compare only when this line is the same.
-    say("ROUND 136");
+    say("ROUND 137");
     {
         // a full run: asked for by the build, or by a file named dmem_full next to the results
         char full_path[64];

@@ -1012,6 +1012,22 @@ Also:
 - The SWEEP part of round 135 is gone; its probes stay in the LEGACY part.
 - The legacy part is unchanged (DMEM_LEGACY_ROUND stays 131): the PS4 runs round 136 short.
 
+PS4 results (round 136, full run, every SDK 1.00-12.00; analysis/ps4_new_r136):
+- No SDK switch beyond the known ones (rename walk 7.00, pool protection query 10.00).
+- FN1/FN2/FN4 fixed results; FN3: the same query at the same address gives A or B depending on
+  the lookup before it. Needs the kernel's dmem lookup to reproduce; parked.
+- FL7: the value drops by the mapped size (1.00 1B700000, 1B600000, 1B600000; k=15/15/12 at
+  5.50-9.50, 16/16/13 at 10.00 and 12.00): libkernel's formula on the exact remaining bytes.
+- NM9: F, address written, page stays mapped.
+- PA1: 1,1,2,2,4,8 blocks, from avail cached, back on munmap.
+- NN1-NN3, NN5, NN6: F, address written, page stays mapped; NN4 F F. Nothing ends the app.
+- PE2 o d=1, PB8 F 0, BM5 F 0 | o.
+
+## Round 137
+
+NEW (pool): PA2, fixed reservations around a 1G boundary: cost by length or by 1G regions touched.
+Everything else as in round 136 (shadPS4 runs it to check port6: FL7, NM9, NN1-NN6).
+
 ## Null-pointer cases
 
 From round 117 every case that passes a null pointer the function writes through (or reads) runs after
