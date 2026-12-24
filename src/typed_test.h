@@ -36,21 +36,24 @@
  *   LX_*         L for the number formats the format tables leave out (not judged)
  *   NZ           V# format 0 with number format 6
  *   SX, HX       S (UINT) and H (UINT, SNORM) of 10_11_11 and 11_11_10
+ *   the rest     typed_edge.h; the only steps run while TYPED_ALL is 0
  *
  * After a crash or a GPU hang close the app and launch it again: the step that was running is
  * logged and skipped. A new TYPED_BUILD starts over; a finished run repeats after typed.state is
  * deleted. shadPS4 needs the buffer and linear image readbacks (the CPU reads GPU results). */
 #include "vs_typed.h"
 
-#define TYPED_BUILD "typed-1"
+#define TYPED_BUILD "typed-2"
+#define TYPED_ALL 0                      /* 0: only the steps of typed_edge.h, 1: every step */
+#define TYPED_FIRST (TYPED_ALL ? 0 : 84) /* TYPED_EDGE */
 #define TYPED_TIMEOUT_US 2000000u
 #define TYPED_DCB_DW 0x8000u
 #define TYPED_LOG_BUF 0x10000u
 #define TYPED_UNWRITTEN 0xA5A5A5A5u
 #define TYPED_UNSTORED 0xCCCCCCCCu
 #define TYPED_CODE_SLOT 0x200u
-#define TYPED_CODE_SLOTS 1024u
-#define TYPED_DRAWS 224u
+#define TYPED_CODE_SLOTS 2048u
+#define TYPED_DRAWS 320u
 #define TYPED_TAB_DW 64u
 #define TYPED_OUT_DW 512u
 
@@ -152,6 +155,7 @@ static void typed_state_load(void) {
         my_memset(st, 0, sizeof(*st));
         my_memcpy(st->build, TYPED_BUILD, sizeof(TYPED_BUILD));
         st->inflight = -1;
+        st->next = TYPED_FIRST;
     }
 }
 
@@ -306,8 +310,8 @@ static void typed_begin(struct TypedContext* c) {
     int w = sceGnmDrawInitDefaultHardwareState350(b->buf + b->off, b->cap - b->off);
     if (w > 0)
         b->off += (uint32_t)w;
-    pm4_acquire_mem(
-        b, COHER_SH_ICACHE_ENA | COHER_SH_KCACHE_ENA | COHER_TCL1_ACTION_ENA | COHER_TC_ACTION_ENA);
+    pm4_acquire_mem(b, COHER_SH_ICACHE_ENA | COHER_SH_KCACHE_ENA | COHER_TCL1_ACTION_ENA |
+                           COHER_TC_ACTION_ENA);
     pm4_context_control(b);
     pm4_set_context_reg(b, CTX_VGT_GS_ONCHIP_CNTL, VGT_GS_ONCHIP_CNTL_SAFE);
     {
@@ -484,22 +488,23 @@ static const struct {
 };
 static uint32_t typed_vs_word3(int k, uint32_t dfmt, uint32_t nfmt) {
     switch (k_typed_vs[k].kind) {
-        case 0:
-            return typed_word3(k_typed_vs[k].sel, dfmt, nfmt);
-        case 1:
-            return 0x20000000u;
-        case 2:
-            return typed_word3(k_typed_vs[k].sel, 10, 0);
-        case 4:
-            return typed_word3(k_typed_vs[k].sel, 0, 0);
-        case 5:
-            return typed_word3(k_typed_vs[k].sel, dfmt, nfmt) | TYPED_MTYPE4;
+    case 0:
+        return typed_word3(k_typed_vs[k].sel, dfmt, nfmt);
+    case 1:
+        return 0x20000000u;
+    case 2:
+        return typed_word3(k_typed_vs[k].sel, 10, 0);
+    case 4:
+        return typed_word3(k_typed_vs[k].sel, 0, 0);
+    case 5:
+        return typed_word3(k_typed_vs[k].sel, dfmt, nfmt) | TYPED_MTYPE4;
     }
     return typed_word3(k_typed_vs[k].sel, 0, 6);
 }
 struct TypedVs {
     uint32_t *vs, *fetch;
 };
+static int g_typed_mubuf_fetch; /* the next typed_load_step fetches with buffer_load_format */
 static struct TypedVs typed_load_code(struct TypedContext* c, uint32_t typed, uint32_t untyped,
                                       uint32_t fetch, int kind) {
     struct TypedVs r;
@@ -533,13 +538,22 @@ static void typed_load_report(const uint32_t* o, const uint32_t* base, int comps
             typed_s("  raw");
             typed_s(path[p] + 1);
             typed_raw(o + p * 4, 4);
+            typed_letters(t, o + p * 4, 16, base, 16, comps, 4);
+            if (t[0] == '!' || t[1] == '!' || t[2] == '!' || t[3] == '!')
+                for (int v = 1; v < 4; v++) {
+                    typed_s(" /");
+                    typed_raw(o + v * 16 + p * 4, 4);
+                }
         }
     typed_s("\n");
 }
-/* The formats in fmts (bits of k_typed_fmt), their main or extra number formats. */
+/* The formats in fmts (bits of k_typed_fmt); extra: 0 their main number formats, 1 the extra ones,
+   2 both. */
 static int typed_load_step(struct TypedContext* c, uint32_t fmts, int extra, int first, int count,
                            int judge) {
     int r = 0, d = 0;
+    const int mubuf = g_typed_mubuf_fetch;
+    g_typed_mubuf_fetch = 0;
     for (int report = 0; report < 2; report++) {
         if (!report)
             typed_begin(c);
@@ -547,14 +561,16 @@ static int typed_load_step(struct TypedContext* c, uint32_t fmts, int extra, int
             return r;
         for (int f = 0; f < TYPED_NFMT; f++) {
             const uint32_t dfmt = k_typed_fmt[f].dfmt,
-                           nfmts = extra ? k_typed_fmt[f].extra : k_typed_fmt[f].main;
+                           nfmts = (extra != 1 ? k_typed_fmt[f].main : 0) |
+                                   (extra ? k_typed_fmt[f].extra : 0);
             for (uint32_t n = 0; n < 8; n++) {
                 if (!(fmts >> f & 1) || !(nfmts >> n & 1))
                     continue;
                 if (!report) {
                     const uint32_t load = typed_mtbuf(dfmt, n, 4, 0, 0);
                     struct TypedVs v =
-                        typed_load_code(c, load, typed_mubuf(4, 0, 0), load, TYPED_FS_PLAIN);
+                        typed_load_code(c, load, typed_mubuf(4, 0, 0),
+                                        mubuf ? typed_mubuf(4, 0, 0) : load, TYPED_FS_PLAIN);
                     typed_load_draw(c, v, c->data, TYPED_STRIDE, 4, typed_vs_word3(0, dfmt, n), 4);
                     for (int k = first; k < first + count; k++)
                         typed_load_draw(c, v, c->data, TYPED_STRIDE, 4, typed_vs_word3(k, dfmt, n),
@@ -1155,6 +1171,8 @@ static int typed_image_store_step(struct TypedContext* c, int f) {
     return 0;
 }
 
+#include "typed_edge.h"
+
 /* ---- run ---- */
 /* The steps shadPS4 620a7e1 asserts in come last. */
 static const uint8_t k_typed_align[6] = {0, 1, 2, 3, 4, 10}, k_typed_walk[4] = {5, 6, 7, 8};
@@ -1179,13 +1197,16 @@ enum {
     TYPED_NZ,
     TYPED_SX,
     TYPED_HX,
-    TYPED_STEPS
+    TYPED_EDGE,
+    TYPED_STEPS = TYPED_EDGE + (int)(sizeof(k_edge_name) / sizeof(k_edge_name[0]))
 };
 static void typed_step_name(int k) {
     static const char* const last[] = {"Z_0",  "LX_8_16", "LX_packed", "LX_32",
                                        "Z_15", "NZ",      "SX",        "HX"};
     const char *a = "", *b = "";
-    if (k >= TYPED_Z)
+    if (k >= TYPED_EDGE)
+        a = k_edge_name[k - TYPED_EDGE];
+    else if (k >= TYPED_Z)
         a = last[k - TYPED_Z];
     else if (k >= TYPED_H)
         a = "H_", b = k_typed_fmt[k_typed_walk[k - TYPED_H]].name;
@@ -1206,38 +1227,41 @@ static void typed_step_name(int k) {
     typed_s(a);
     typed_s(b);
 }
+_Static_assert(TYPED_EDGE == 84, "TYPED_FIRST");
 static int typed_step(struct TypedContext* c, int k) {
     static const uint8_t f32[1] = {7}, un[2] = {4, 1};
     int r;
+    if (k >= TYPED_EDGE)
+        return edge_step(c, k - TYPED_EDGE);
     switch (k) {
-        case TYPED_N:
-            return typed_count_step(c);
-        case TYPED_M:
-            return typed_mov_step(c);
-        case TYPED_O:
-            return typed_range_step(c);
-        case TYPED_I:
-            return typed_offset_step(c);
-        case TYPED_R:
-            return typed_dword_step(c);
-        case TYPED_Z:
-            return typed_dfmt_step(c, 0);
-        case TYPED_Z15:
-            return typed_dfmt_step(c, 15);
-        case TYPED_LX: /* 8, 16, 8_8, 16_16, 8_8_8_8, 16_16_16_16 */
-            return typed_load_step(c, 0x0A17, 1, 0, TYPED_NVS, 0);
-        case TYPED_LX_PACKED:
-            return typed_load_step(c, 0x01E0, 1, 0, TYPED_NVS, 0);
-        case TYPED_LX_32:
-            return typed_load_step(c, 0x3408, 1, 0, TYPED_NVS, 0);
-        case TYPED_NZ:
-            return typed_load_step(c, 1u << 10, 0, TYPED_NVS, 1, 1);
-        case TYPED_SX:
-            r = typed_store_step(c, 10, 1);
-            return r < 0 ? r : typed_store_step(c, 11, 1);
-        case TYPED_HX:
-            r = typed_walk_step(c, 5, un, 2);
-            return r < 0 ? r : typed_walk_step(c, 6, un, 2);
+    case TYPED_N:
+        return typed_count_step(c);
+    case TYPED_M:
+        return typed_mov_step(c);
+    case TYPED_O:
+        return typed_range_step(c);
+    case TYPED_I:
+        return typed_offset_step(c);
+    case TYPED_R:
+        return typed_dword_step(c);
+    case TYPED_Z:
+        return typed_dfmt_step(c, 0);
+    case TYPED_Z15:
+        return typed_dfmt_step(c, 15);
+    case TYPED_LX: /* 8, 16, 8_8, 16_16, 8_8_8_8, 16_16_16_16 */
+        return typed_load_step(c, 0x0A17, 1, 0, TYPED_NVS, 0);
+    case TYPED_LX_PACKED:
+        return typed_load_step(c, 0x01E0, 1, 0, TYPED_NVS, 0);
+    case TYPED_LX_32:
+        return typed_load_step(c, 0x3408, 1, 0, TYPED_NVS, 0);
+    case TYPED_NZ:
+        return typed_load_step(c, 1u << 10, 0, TYPED_NVS, 1, 1);
+    case TYPED_SX:
+        r = typed_store_step(c, 10, 1);
+        return r < 0 ? r : typed_store_step(c, 11, 1);
+    case TYPED_HX:
+        r = typed_walk_step(c, 5, un, 2);
+        return r < 0 ? r : typed_walk_step(c, 6, un, 2);
     }
     if (k >= TYPED_H)
         return k < TYPED_H + 2 ? typed_walk_step(c, k_typed_walk[k - TYPED_H], f32, 1)
@@ -1268,11 +1292,11 @@ static int typed_run(void) {
         trace_msg("typed: all steps done earlier; delete typed.state to run them again\n");
         return 0;
     }
-    if (!typed_init(&g_typed)) {
+    if (!typed_init(&g_typed) || !edge_init(&g_typed)) {
         trace_msg("typed: allocation failed\n");
         return 0;
     }
-    const int fresh = st->next == 0 && st->inflight < 0;
+    const int fresh = st->next == TYPED_FIRST && st->inflight < 0;
     g_typed_fd = sceKernelOpen(g_typed_log_path, fresh ? 0x601 : 0x209, 0x1FF);
     if (g_typed_fd < 0) {
         trace_msg("typed: log open failed\n");

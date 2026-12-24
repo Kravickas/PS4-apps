@@ -104,6 +104,31 @@ exp param0 v2, v2, v2, v2
 exp pos0 v1, v1, v2, v3 done
 s_nop 0
 s_endpgm
+; ---- typed_vs_cover ----
+.long 0xbeeb03ff
+.long 0x8
+v_and_b32 v1, 1, v0
+v_lshrrev_b32 v2, 1, v0
+v_cvt_f32_u32 v1, v1
+v_cvt_f32_u32 v2, v2
+v_mad_f32 v1, 4.0, v1, -1.0
+v_mad_f32 v2, 4.0, v2, -1.0
+v_mov_b32 v3, 0
+v_mov_b32 v4, 1.0
+exp param0 v3, v3, v3, v3
+exp pos0 v1, v2, v3, v4 done
+s_nop 0
+s_endpgm
+; ---- typed_ps_color ----
+.long 0xbeeb03ff
+.long 0x4
+v_mov_b32 v0, s0
+v_mov_b32 v1, s1
+v_mov_b32 v2, s2
+v_mov_b32 v3, s3
+exp mrt0 v0, v1, v2, v3 done vm
+s_nop 0
+s_endpgm
 ; ---- typed_ps ----
 .long 0xbeeb03ff
 .long 0x2

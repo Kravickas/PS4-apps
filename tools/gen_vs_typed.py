@@ -19,6 +19,8 @@ typed_vs_istore VS, user data s[0:1] table (dword 0 the T#, dword 8 the source V
                 source dwords at 16 * vertex index with image_store (AT_TYPED) at x = vertex index,
                 y = 0.
 typed_ps        PS: exports 0 (never runs: every vertex is outside the clip volume).
+typed_vs_cover  VS, no user data: one triangle over the whole viewport from the vertex index.
+typed_ps_color  PS, user data s[0:3]: exported to MRT0 as four 32-bit values.
 Fetch shaders are built by typed_test.h.
 
 Needs llvm-mc-18 (-mcpu=bonaire). Run from the project root."""
@@ -91,6 +93,25 @@ SHADERS = [
         "@TYPED image_store v[4:7], v[0:1], s[8:15] dmask:0xf unorm glc",
         "s_waitcnt vmcnt(0) expcnt(0)",
     ] + CULL),
+    ("typed_vs_cover", 0xA2A0E006, [
+        "v_and_b32 v1, 1, v0",
+        "v_lshrrev_b32 v2, 1, v0",
+        "v_cvt_f32_u32 v1, v1",
+        "v_cvt_f32_u32 v2, v2",
+        "v_mad_f32 v1, 4.0, v1, -1.0",
+        "v_mad_f32 v2, 4.0, v2, -1.0",
+        "v_mov_b32 v3, 0",
+        "v_mov_b32 v4, 1.0",
+        "exp param0 v3, v3, v3, v3",
+        "exp pos0 v1, v2, v3, v4 done",
+    ]),
+    ("typed_ps_color", 0xA2A0E007, [
+        "v_mov_b32 v0, s0",
+        "v_mov_b32 v1, s1",
+        "v_mov_b32 v2, s2",
+        "v_mov_b32 v3, s3",
+        "exp mrt0 v0, v1, v2, v3 done vm",
+    ]),
     ("typed_ps", 0xA2A0E003, [
         "v_mov_b32 v0, 0",
         "exp mrt0 v0, v0, v0, v0 done vm",

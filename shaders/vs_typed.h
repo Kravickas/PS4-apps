@@ -52,6 +52,23 @@ static const uint32_t typed_vs_istore_bin[] __attribute__((aligned(256))) = {
     0x00005800, 0x00000000, 0xDEADBEEF, 0xA2A0E005, 0x00000000,
 };
 
+#define TYPED_VS_COVER_RSRC1 0x00000001u /* v0-v4, s0-s0 + VCC */
+#define TYPED_VS_COVER_AT_HASH 23
+static const uint32_t typed_vs_cover_bin[] __attribute__((aligned(256))) = {
+    0xBEEB03FF, 0x00000008, 0x36020081, 0x2C040081, 0x7E020D01, 0x7E040D02, 0xD2820001, 0x03CE02F6,
+    0xD2820002, 0x03CE04F6, 0x7E060280, 0x7E0802F2, 0xF800020F, 0x03030303, 0xF80008CF, 0x04030201,
+    0xBF800000, 0xBF810000, 0x5362724F, 0x00726468, 0x00004800, 0x00000000, 0xDEADBEEF, 0xA2A0E006,
+    0x00000000,
+};
+
+#define TYPED_PS_COLOR_RSRC1 0x00000000u /* v0-v3, s0-s3 + VCC */
+#define TYPED_PS_COLOR_AT_HASH 15
+static const uint32_t typed_ps_color_bin[] __attribute__((aligned(256))) = {
+    0xBEEB03FF, 0x00000004, 0x7E000200, 0x7E020201, 0x7E040202, 0x7E060203, 0xF800180F, 0x03020100,
+    0xBF800000, 0xBF810000, 0x5362724F, 0x00726468, 0x00002800, 0x00000000, 0xDEADBEEF, 0xA2A0E007,
+    0x00000000,
+};
+
 #define TYPED_PS_RSRC1 0x00000000u /* v0-v0, s0-s0 + VCC */
 #define TYPED_PS_AT_HASH 11
 static const uint32_t typed_ps_bin[] __attribute__((aligned(256))) = {
