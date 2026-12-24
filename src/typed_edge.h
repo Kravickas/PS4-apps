@@ -524,6 +524,7 @@ static const uint32_t k_edge_color[8][4] = {
     {0x7F800000, 0x7FC00000, 0xFF800000, 0x501502F9}, /* inf NaN -inf 1e10 */
     {0x00000007, 0x00000102, 0x80000000, 0x00010003}, /* integers */
 };
+static const uint32_t (*g_edge_color)[4] = k_edge_color;
 static int edge_target_step(struct TypedContext* c, const struct EdgeTarget* k, int count) {
     static const uint32_t w = 256, h = 8;
     static uint8_t of[TYPED_RTS][4];
@@ -577,7 +578,7 @@ static int edge_target_step(struct TypedContext* c, const struct EdgeTarget* k, 
         pm4_emit(b, w | (h << 16));
         pm4_set_sh_regs(b, SH_VS_PGM_LO, vs, 4);
         pm4_set_context_reg(b, CTX_COLOR_TARGET_MASK, of[i][3]);
-        pm4_set_sh_regs(b, SH_PS_USER_DATA_0, k_edge_color[of[i][2]], 4);
+        pm4_set_sh_regs(b, SH_PS_USER_DATA_0, g_edge_color[of[i][2]], 4);
         pm4_draw_index_auto(b, 3);
         my_memcpy(typed_tab(c, i) + 20, &info, 4);
     }
@@ -618,7 +619,7 @@ static int edge_target_step(struct TypedContext* c, const struct EdgeTarget* k, 
         typed_s(" mask ");
         typed_u(of[i][3]);
         edge_words("CB_INFO", typed_tab(c, i) + 20, 1);
-        edge_words("export", k_edge_color[of[i][2]], 4);
+        edge_words("export", g_edge_color[of[i][2]], 4);
         edge_words("memory", (const uint32_t*)m, (int)(bytes + 3) / 4);
         if (odd == end)
             typed_s(" (all pixels)");

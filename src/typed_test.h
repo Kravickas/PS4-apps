@@ -36,16 +36,16 @@
  *   LX_*         L for the number formats the format tables leave out (not judged)
  *   NZ           V# format 0 with number format 6
  *   SX, HX       S (UINT) and H (UINT, SNORM) of 10_11_11 and 11_11_10
- *   the rest     typed_edge.h; the only steps run while TYPED_ALL is 0
+ *   the rest     typed_edge.h, and typed_probe.h: the only steps run while TYPED_ALL is 0
  *
  * After a crash or a GPU hang close the app and launch it again: the step that was running is
  * logged and skipped. A new TYPED_BUILD starts over; a finished run repeats after typed.state is
  * deleted. shadPS4 needs the buffer and linear image readbacks (the CPU reads GPU results). */
 #include "vs_typed.h"
 
-#define TYPED_BUILD "typed-2"
-#define TYPED_ALL 0                      /* 0: only the steps of typed_edge.h, 1: every step */
-#define TYPED_FIRST (TYPED_ALL ? 0 : 84) /* TYPED_EDGE */
+#define TYPED_BUILD "typed-4"
+#define TYPED_ALL 0                      /* 0: only the steps of typed_probe.h, 1: every step */
+#define TYPED_FIRST (TYPED_ALL ? 0 : 125) /* TYPED_PROBE */
 #define TYPED_TIMEOUT_US 2000000u
 #define TYPED_DCB_DW 0x8000u
 #define TYPED_LOG_BUF 0x10000u
@@ -1172,6 +1172,7 @@ static int typed_image_store_step(struct TypedContext* c, int f) {
 }
 
 #include "typed_edge.h"
+#include "typed_probe.h"
 
 /* ---- run ---- */
 /* The steps shadPS4 620a7e1 asserts in come last. */
@@ -1198,13 +1199,16 @@ enum {
     TYPED_SX,
     TYPED_HX,
     TYPED_EDGE,
-    TYPED_STEPS = TYPED_EDGE + (int)(sizeof(k_edge_name) / sizeof(k_edge_name[0]))
+    TYPED_PROBE = TYPED_EDGE + (int)(sizeof(k_edge_name) / sizeof(k_edge_name[0])),
+    TYPED_STEPS = TYPED_PROBE + (int)(sizeof(k_probe_name) / sizeof(k_probe_name[0]))
 };
 static void typed_step_name(int k) {
     static const char* const last[] = {"Z_0",  "LX_8_16", "LX_packed", "LX_32",
                                        "Z_15", "NZ",      "SX",        "HX"};
     const char *a = "", *b = "";
-    if (k >= TYPED_EDGE)
+    if (k >= TYPED_PROBE)
+        a = k_probe_name[k - TYPED_PROBE];
+    else if (k >= TYPED_EDGE)
         a = k_edge_name[k - TYPED_EDGE];
     else if (k >= TYPED_Z)
         a = last[k - TYPED_Z];
@@ -1227,10 +1231,12 @@ static void typed_step_name(int k) {
     typed_s(a);
     typed_s(b);
 }
-_Static_assert(TYPED_EDGE == 84, "TYPED_FIRST");
+_Static_assert(TYPED_PROBE == 125, "TYPED_FIRST");
 static int typed_step(struct TypedContext* c, int k) {
     static const uint8_t f32[1] = {7}, un[2] = {4, 1};
     int r;
+    if (k >= TYPED_PROBE)
+        return probe_step(c, k - TYPED_PROBE);
     if (k >= TYPED_EDGE)
         return edge_step(c, k - TYPED_EDGE);
     switch (k) {
@@ -1292,7 +1298,7 @@ static int typed_run(void) {
         trace_msg("typed: all steps done earlier; delete typed.state to run them again\n");
         return 0;
     }
-    if (!typed_init(&g_typed) || !edge_init(&g_typed)) {
+    if (!typed_init(&g_typed) || !edge_init(&g_typed) || !probe_init()) {
         trace_msg("typed: allocation failed\n");
         return 0;
     }
