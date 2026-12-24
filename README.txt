@@ -34,6 +34,11 @@ TRACE
   /user/data/ShadCube4/ShadCube4 trace.log (the folder is made when missing): startup, loading
   times per step ("load ms:"), time sources and zones ("tz", "tz_net", "tz_http"), and frame
   statistics every 60 frames.
+  TYPED_TEST (src/main.c, on): which component of a format goes where for typed and untyped buffer
+  loads and stores, vertex fetch and images (src/typed_test.h has the steps and the letters), run
+  before the main loop. Log: ShadCube4 typed.log in the trace log's folder. After a GPU hang or a
+  crash close the app and launch it again: the step that was running is logged and skipped (state:
+  typed.state there). A finished run repeats after typed.state is deleted.
 
 SOURCE MAP
   src/main.c           the renderer: setup, main loop, command buffers - "§" index at the top
@@ -48,5 +53,6 @@ SOURCE MAP
   src/ui.h, ui_atlas.h the panels: controls list, speeds, the time pill
   src/clock.h, clock_sdf.h, clock_light_norm.h   the glass clock (text, per-frame constants)
   src/logo_texture.h   the built-in logo texture (fallback when a texture is missing)
+  src/typed_test.h     component selection probes (TYPED_TEST)
   shaders/             GCN shaders: *.s sources -> *.h binaries (shaders/README.txt)
   tools/               asset and code generators (tools/README.txt)

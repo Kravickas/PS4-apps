@@ -38,6 +38,13 @@
 
 #define SET_AFFINITY 1 /* pin the threads' cores, as the game does (doc above) */
 
+/* TYPED_TEST: typed and untyped buffer formats, vertex fetch and image component selection
+   (src/typed_test.h), before the main loop; results in ShadCube4 typed.log next to the trace log.
+   0: off. */
+#ifndef TYPED_TEST
+#define TYPED_TEST 1
+#endif
+
 #include "atmosphere.h"
 #include "bgm.h"
 #include "dds_loader.h"
@@ -1736,6 +1743,10 @@ static void post_pass(struct PM4Builder* b, void* dst, uint32_t pitch, uint32_t 
     pm4_draw_index_auto(b, BG_VERTS);
 }
 
+#if TYPED_TEST
+#include "typed_test.h"
+#endif
+
 /* PGM_RSRC1 of the post shaders: VGPRs v38 / v51 / v15, SGPRs s20 / s19 / s31,
    each + VCC (the header token writes vcc_hi). */
 #define PS_POST_DOWN_RSRC1 ((2u << 6) | 9u)
@@ -3327,6 +3338,14 @@ int main(void) {
 
     ls_mark("final_setup");
     ls_finish(); /* the full bar; the splash went when the loading screen came up */
+#if TYPED_TEST
+    if (typed_run() < 0) {
+        trace_msg("typed: fence timeout, GPU hung - close the app\n");
+        for (;;)
+            sceKernelUsleep(1000000);
+    }
+    trace_msg("typed: run finished\n");
+#endif
     int splash_ret = g_ls.splash_ret;
     { char L[96]; int p=0;
       const char *m = "HideSplashScreen ret=";
