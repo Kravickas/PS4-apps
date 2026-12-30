@@ -36,8 +36,8 @@ TRACE
   statistics every 60 frames.
   TYPED_TEST (src/main.c, on): which component of a format goes where for typed and untyped buffer
   loads and stores, vertex fetch and images (src/typed_test.h has the steps and the letters,
-  src/typed_edge.h the edge cases, src/typed_probe.h the open ones, the only ones run while
-  TYPED_ALL is 0), run before the main loop. Log: ShadCube4 typed.log in the trace log's folder. After a GPU hang or a
+  src/typed_edge.h the edge cases, src/typed_probe.h the open ones, only its last
+  step runs while TYPED_ALL is 0), run before the main loop. Log: ShadCube4 typed.log in the trace log's folder. After a GPU hang or a
   crash close the app and launch it again: the step that was running is logged and skipped (state:
   typed.state there). A finished run repeats after typed.state is deleted.
 

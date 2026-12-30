@@ -13,7 +13,8 @@
  *   PB_AGAIN   SNORM_NZ image stores twice to the same memory
  *   PB_ATOMIC* the same as PB_STORE for atomics, the likeliest to hang
  *   PB_ALIGN_* unaligned base, instruction offset and VGPR offset: the address bits that raw and
- *              formatted accesses drop */
+ *              formatted accesses drop
+ *   PB_USHORT  the same for 16-bit loads, larger offsets and other V# formats */
 
 #define PROBE_SETS 9u
 #define PROBE_VALUES 256u
@@ -357,6 +358,46 @@ static int probe_align_store_step(struct TypedContext* c) {
     return 0;
 }
 
+/* 16-bit loads at every offset 0..15 (the vertex index) of a base 0..3 bytes past a dword, through
+   V#s with a dword, a word and an 8-byte format, next to a second 16-bit or a dword load. Byte a of
+   the memory is 0x80 + a, so the low byte of a result is the address it was read from. */
+static int probe_ushort_step(struct TypedContext* c) {
+    static const struct ProbeOp op[4] = {
+        {"ushort", 10}, {"sshort", 11}, {"dword", 12}, {"ushort", 10}};
+    static const uint8_t fmt[3][2] = {{4, 4}, {2, 4}, {12, 4}};
+    edge_begin(c);
+    for (uint32_t i = 0; i < 128; i++)
+        c->image[i] = (uint8_t)(0x80 + i);
+    for (uint32_t d = 0; d < 24; d++) {
+        const struct ProbeOp* p = op + d % 2 * 2;
+        typed_load_draw(c,
+                        typed_load_code(c, PROBE_OFFEN(probe_mubuf(p, 0, 0)),
+                                        PROBE_OFFEN(probe_mubuf(p + 1, 0, 0)),
+                                        typed_mtbuf(14, 4, 4, 0, 0), TYPED_FS_PLAIN),
+                        c->image + d / 2 % 4, 0, 100,
+                        typed_word3(TYPED_XYZW, fmt[d / 8][0], fmt[d / 8][1]), 16);
+    }
+    int r = typed_end(c);
+    if (r < 0)
+        return r;
+    typed_s("byte a of the memory is 80 + a; results for VGPR offset 0..15\n");
+    for (int d = 0; d < c->draws; d++)
+        for (int p = 0; p < 2; p++) {
+            typed_s("  V# ");
+            edge_format(fmt[d / 8][0], fmt[d / 8][1]);
+            typed_s(", base + ");
+            typed_u((unsigned)d / 2 % 4);
+            typed_s(", pair ");
+            typed_u((unsigned)d % 2);
+            typed_s(": buffer_load_");
+            typed_s(op[d % 2 * 2 + p].name);
+            for (int v = 0; v < 16; v++)
+                typed_raw(typed_out(c, d) + v * 16 + 4 + p * 4, 1);
+            typed_s("\n");
+        }
+    return 0;
+}
+
 /* ---- targets ---- */
 static const uint32_t k_probe_color[8][4] = {
     {0x3F28F5C3, 0x3F400000, 0x3F666666, 0x3F7851EC}, /* 0.66 0.75 0.9 0.97 */
@@ -427,7 +468,7 @@ static const char* const k_probe_name[] = {"PB_S_10_11_11",   "PB_S_10_11_11_sca
                                            "PB_RT_scaled",    "PB_GATHER",
                                            "PB_AGAIN",        "PB_ATOMIC",
                                            "PB_ATOMIC_MTYPE", "PB_ALIGN_LOAD",
-                                           "PB_ALIGN_STORE"};
+                                           "PB_ALIGN_STORE",  "PB_USHORT"};
 static int probe_step(struct TypedContext* c, int k) {
     static const uint8_t plain[4] = {0, 1, 4, 5}, scaled[3] = {2, 3, 6}, all[5] = {0, 1, 2, 3, 6};
     int r;
@@ -461,6 +502,8 @@ static int probe_step(struct TypedContext* c, int k) {
         return probe_align_load_step(c);
     case 14:
         return probe_align_store_step(c);
+    case 15:
+        return probe_ushort_step(c);
     default:
         r = edge_store_step(c, k_edge_xnz, EDGE_N(k_edge_xnz));
         return r < 0 ? r : edge_store_step(c, k_edge_xnz, EDGE_N(k_edge_xnz));

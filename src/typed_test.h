@@ -43,9 +43,9 @@
  * deleted. shadPS4 needs the buffer and linear image readbacks (the CPU reads GPU results). */
 #include "vs_typed.h"
 
-#define TYPED_BUILD "typed-4"
-#define TYPED_ALL 0                      /* 0: only the steps of typed_probe.h, 1: every step */
-#define TYPED_FIRST (TYPED_ALL ? 0 : 125) /* TYPED_PROBE */
+#define TYPED_BUILD "typed-5"
+#define TYPED_ALL 0                      /* 0: from PB_USHORT on, 1: every step */
+#define TYPED_FIRST (TYPED_ALL ? 0 : 140) /* PB_USHORT */
 #define TYPED_TIMEOUT_US 2000000u
 #define TYPED_DCB_DW 0x8000u
 #define TYPED_LOG_BUF 0x10000u
@@ -1231,7 +1231,7 @@ static void typed_step_name(int k) {
     typed_s(a);
     typed_s(b);
 }
-_Static_assert(TYPED_PROBE == 125, "TYPED_FIRST");
+_Static_assert(TYPED_STEPS == 141, "TYPED_FIRST");
 static int typed_step(struct TypedContext* c, int k) {
     static const uint8_t f32[1] = {7}, un[2] = {4, 1};
     int r;
